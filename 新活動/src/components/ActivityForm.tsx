@@ -1,0 +1,261 @@
+'use client';
+
+import { useState } from 'react';
+
+export interface Participant {
+  elderId: string;
+  focusScore?: number | null;
+  interactionScore?: number | null;
+  attentionScore?: number | null;
+  level?: string | null;
+  notes?: string | null;
+}
+
+interface Props {
+  action: (formData: FormData) => Promise<void>;
+  elders: { id: string; name: string }[];
+  topicSuggestions?: string[];
+  defaultDate: string;
+  defaultValues?: {
+    time?: string;
+    topic?: string;
+    activityName?: string;
+    purposes?: string;
+    leader?: string;
+    coLeader?: string;
+    recorder?: string;
+    materials?: string;
+    notes?: string;
+    photos?: string;
+    participants?: Participant[];
+  };
+  submitLabel: string;
+}
+
+export function ActivityForm({
+  action,
+  elders,
+  topicSuggestions = [],
+  defaultDate,
+  defaultValues = {},
+  submitLabel,
+}: Props) {
+  const [participants, setParticipants] = useState<Participant[]>(
+    defaultValues.participants || []
+  );
+
+  function toggleParticipant(elderId: string) {
+    setParticipants((prev) => {
+      if (prev.some((p) => p.elderId === elderId)) {
+        return prev.filter((p) => p.elderId !== elderId);
+      }
+      return [...prev, { elderId }];
+    });
+  }
+
+  function updateScore(elderId: string, key: keyof Participant, value: number | null) {
+    setParticipants((prev) =>
+      prev.map((p) => (p.elderId === elderId ? { ...p, [key]: value } : p))
+    );
+  }
+
+  return (
+    <form action={action} className="space-y-4">
+      <input type="hidden" name="participantsJson" value={JSON.stringify(participants)} />
+
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="日期" name="date" type="date" defaultValue={defaultDate} required />
+        <Field label="時間" name="time" placeholder="09:30-11:30" defaultValue={defaultValues.time} />
+      </div>
+
+      <div>
+        <label className="block text-sm font-medium text-gray-700 mb-1">
+          活動主題 <span className="text-red-500">*</span>
+        </label>
+        <input
+          name="topic"
+          list="topic-list"
+          defaultValue={defaultValues.topic}
+          required
+          className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-sky-500 outline-none"
+        />
+        {topicSuggestions.length > 0 && (
+          <datalist id="topic-list">
+            {topicSuggestions.map((t) => (
+              <option key={t} value={t} />
+            ))}
+          </datalist>
+        )}
+      </div>
+
+      <Field
+        label="活動名稱（選填）"
+        name="activityName"
+        defaultValue={defaultValues.activityName}
+      />
+
+      <Field
+        label="活動目的（以「、」分隔）"
+        name="purposes"
+        defaultValue={defaultValues.purposes}
+        placeholder="認知訓練、人際互動、肢體活動"
+      />
+
+      <div className="grid grid-cols-3 gap-3">
+        <Field label="帶領者" name="leader" defaultValue={defaultValues.leader} />
+        <Field label="協助者" name="coLeader" defaultValue={defaultValues.coLeader} />
+        <Field label="記錄者" name="recorder" defaultValue={defaultValues.recorder} />
+      </div>
+
+      <Field label="所需材料" name="materials" defaultValue={defaultValues.materials} />
+
+      <div>
+        <label className="block text-sm font-medium text-gray-700 mb-1">
+          參與長者（{participants.length} 人）
+        </label>
+        <div className="border border-gray-200 rounded-lg max-h-72 overflow-y-auto">
+          {elders.length === 0 ? (
+            <p className="p-4 text-sm text-gray-500 text-center">尚無長者，請先至「長者管理」建立</p>
+          ) : (
+            elders.map((elder) => {
+              const p = participants.find((x) => x.elderId === elder.id);
+              const checked = !!p;
+              return (
+                <div key={elder.id} className="border-b border-gray-100 last:border-0 p-3">
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleParticipant(elder.id)}
+                      className="w-4 h-4"
+                    />
+                    <span className="text-sm font-medium">{elder.name}</span>
+                  </label>
+                  {checked && (
+                    <div className="mt-2 pl-6 grid grid-cols-3 gap-2">
+                      <ScoreSelect
+                        label="專注力"
+                        value={p?.focusScore ?? null}
+                        onChange={(v) => updateScore(elder.id, 'focusScore', v)}
+                      />
+                      <ScoreSelect
+                        label="人際"
+                        value={p?.interactionScore ?? null}
+                        onChange={(v) => updateScore(elder.id, 'interactionScore', v)}
+                      />
+                      <ScoreSelect
+                        label="注意力"
+                        value={p?.attentionScore ?? null}
+                        onChange={(v) => updateScore(elder.id, 'attentionScore', v)}
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+      </div>
+
+      <TextArea label="活動紀錄 / 備註" name="notes" defaultValue={defaultValues.notes} />
+
+      <TextArea
+        label="照片 URL（每行一張，最多 4 張）"
+        name="photos"
+        defaultValue={defaultValues.photos}
+        rows={4}
+      />
+
+      <button
+        type="submit"
+        className="w-full py-3 bg-sky-600 text-white rounded-lg font-semibold hover:bg-sky-700"
+      >
+        {submitLabel}
+      </button>
+    </form>
+  );
+}
+
+function Field({
+  label,
+  name,
+  type = 'text',
+  required,
+  placeholder,
+  defaultValue,
+}: {
+  label: string;
+  name: string;
+  type?: string;
+  required?: boolean;
+  placeholder?: string;
+  defaultValue?: string;
+}) {
+  return (
+    <div>
+      <label className="block text-sm font-medium text-gray-700 mb-1">
+        {label} {required && <span className="text-red-500">*</span>}
+      </label>
+      <input
+        type={type}
+        name={name}
+        defaultValue={defaultValue}
+        required={required}
+        placeholder={placeholder}
+        className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-sky-500 outline-none"
+      />
+    </div>
+  );
+}
+
+function TextArea({
+  label,
+  name,
+  defaultValue,
+  rows = 3,
+}: {
+  label: string;
+  name: string;
+  defaultValue?: string;
+  rows?: number;
+}) {
+  return (
+    <div>
+      <label className="block text-sm font-medium text-gray-700 mb-1">{label}</label>
+      <textarea
+        name={name}
+        defaultValue={defaultValue}
+        rows={rows}
+        className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-sky-500 outline-none"
+      />
+    </div>
+  );
+}
+
+function ScoreSelect({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: number | null;
+  onChange: (v: number | null) => void;
+}) {
+  return (
+    <label className="block text-xs">
+      <span className="text-gray-500">{label}</span>
+      <select
+        value={value ?? ''}
+        onChange={(e) => onChange(e.target.value ? Number(e.target.value) : null)}
+        className="w-full mt-0.5 px-2 py-1 border border-gray-200 rounded text-sm"
+      >
+        <option value="">-</option>
+        {[1, 2, 3, 4, 5].map((n) => (
+          <option key={n} value={n}>
+            {n}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}

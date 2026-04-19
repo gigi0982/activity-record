@@ -1,0 +1,307 @@
+// ============================================================
+// 失智據點活動紀錄系統 - Prisma Schema
+// Database: Supabase PostgreSQL
+// ============================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// ============================================================
+// 據點與使用者
+// ============================================================
+
+model Site {
+  id          String   @id
+  name        String
+  shortName   String?  @map("short_name")
+  color       String?
+  features    Json     @default("{}")
+  feeRates    Json     @default("{}") @map("fee_rates")
+  description String?
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  users            User[]
+  elders           Elder[]
+  activities       Activity[]
+  healthRecords    HealthRecord[]
+  financeRecords   FinanceRecord[]
+  meetings         Meeting[]
+  schedules        Schedule[]
+  topics           Topic[]
+  trackingItems    TrackingItem[]
+  driverTrips      DriverTrip[]
+  lineBindings     LineBinding[]
+
+  @@map("sites")
+}
+
+enum UserRole {
+  superAdmin
+  financeAdmin
+  siteAdmin
+  staff
+}
+
+model User {
+  id           String   @id @default(uuid()) @db.Uuid
+  name         String   @unique
+  role         UserRole
+  siteId       String   @map("site_id")
+  passwordHash String   @map("password_hash")
+  isActive     Boolean  @default(true) @map("is_active")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  site Site @relation(fields: [siteId], references: [id])
+
+  @@index([siteId])
+  @@map("users")
+}
+
+// ============================================================
+// 長者管理
+// ============================================================
+
+model Elder {
+  id               String    @id @default(uuid()) @db.Uuid
+  siteId           String    @map("site_id")
+  name             String
+  gender           String?
+  birthDate        DateTime? @map("birth_date") @db.Date
+  cdrLevel         String?   @map("cdr_level")
+  emergencyContact Json?     @map("emergency_contact")
+  isSelfFunded     Boolean   @default(false) @map("is_self_funded")
+  isForeign        Boolean   @default(false) @map("is_foreign")
+  isActive         Boolean   @default(true) @map("is_active")
+  notes            String?
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+
+  site          Site                  @relation(fields: [siteId], references: [id])
+  participants  ActivityParticipant[]
+  healthRecords HealthRecord[]
+  driverTrips   DriverTrip[]
+  lineBindings  LineBinding[]
+
+  @@index([siteId, isActive])
+  @@map("elders")
+}
+
+// ============================================================
+// 活動管理
+// ============================================================
+
+model Activity {
+  id           String   @id @default(uuid()) @db.Uuid
+  siteId       String   @map("site_id")
+  date         DateTime @db.Date
+  time         String?
+  topic        String
+  activityName String?  @map("activity_name")
+  purposes     String[] @default([])
+  leader       String?
+  coLeader     String?  @map("co_leader")
+  recorder     String?
+  materials    String?
+  notes        String?
+  photos       String[] @default([])
+  createdBy    String?  @map("created_by")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  site         Site                  @relation(fields: [siteId], references: [id])
+  participants ActivityParticipant[]
+
+  @@index([siteId, date])
+  @@map("activities")
+}
+
+model ActivityParticipant {
+  id               String   @id @default(uuid()) @db.Uuid
+  activityId       String   @map("activity_id") @db.Uuid
+  elderId          String   @map("elder_id") @db.Uuid
+  focusScore       Int?     @map("focus_score")
+  interactionScore Int?     @map("interaction_score")
+  attentionScore   Int?     @map("attention_score")
+  level            String?
+  notes            String?
+
+  activity Activity @relation(fields: [activityId], references: [id], onDelete: Cascade)
+  elder    Elder    @relation(fields: [elderId], references: [id])
+
+  @@unique([activityId, elderId])
+  @@index([elderId])
+  @@map("activity_participants")
+}
+
+model Topic {
+  id       String   @id @default(uuid()) @db.Uuid
+  siteId   String   @map("site_id")
+  name     String
+  category String?
+  isActive Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  site Site @relation(fields: [siteId], references: [id])
+
+  @@unique([siteId, name])
+  @@map("topics")
+}
+
+model Schedule {
+  id        String   @id @default(uuid()) @db.Uuid
+  siteId    String   @map("site_id")
+  weekday   Int      // 0-6 (Sun-Sat)
+  timeSlot  String   @map("time_slot")
+  topic     String
+  leader    String?
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  site Site @relation(fields: [siteId], references: [id])
+
+  @@index([siteId, weekday])
+  @@map("schedules")
+}
+
+// ============================================================
+// 健康追蹤
+// ============================================================
+
+model HealthRecord {
+  id          String   @id @default(uuid()) @db.Uuid
+  siteId      String   @map("site_id")
+  elderId     String   @map("elder_id") @db.Uuid
+  date        DateTime @db.Date
+  time        String?
+  systolic    Int?
+  diastolic   Int?
+  pulse       Int?
+  temperature Decimal? @db.Decimal(4, 1)
+  weight      Decimal? @db.Decimal(5, 1)
+  bpStatus    String?  @map("bp_status")
+  tempStatus  String?  @map("temp_status")
+  notes       String?
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  site  Site  @relation(fields: [siteId], references: [id])
+  elder Elder @relation(fields: [elderId], references: [id])
+
+  @@index([elderId, date])
+  @@index([siteId, date])
+  @@map("health_records")
+}
+
+model LineBinding {
+  id              String   @id @default(uuid()) @db.Uuid
+  siteId          String   @map("site_id")
+  elderId         String   @map("elder_id") @db.Uuid
+  lineUserId      String   @map("line_user_id")
+  relationship    String?
+  displayName     String?  @map("display_name")
+  notifyHealth    Boolean  @default(true) @map("notify_health")
+  notifyActivity  Boolean  @default(false) @map("notify_activity")
+  isActive        Boolean  @default(true) @map("is_active")
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  site  Site  @relation(fields: [siteId], references: [id])
+  elder Elder @relation(fields: [elderId], references: [id])
+
+  @@index([siteId])
+  @@index([elderId])
+  @@map("line_bindings")
+}
+
+// ============================================================
+// 財務管理
+// ============================================================
+
+enum FinanceType {
+  expense
+  income
+}
+
+model FinanceRecord {
+  id          String      @id @default(uuid()) @db.Uuid
+  siteId      String      @map("site_id")
+  type        FinanceType
+  category    String
+  amount      Decimal     @db.Decimal(10, 2)
+  date        DateTime    @db.Date
+  description String?
+  createdBy   String?     @map("created_by")
+  createdAt   DateTime    @default(now()) @map("created_at")
+  updatedAt   DateTime    @updatedAt @map("updated_at")
+
+  site Site @relation(fields: [siteId], references: [id])
+
+  @@index([siteId, date])
+  @@index([siteId, type, date])
+  @@map("finance_records")
+}
+
+model DriverTrip {
+  id        String   @id @default(uuid()) @db.Uuid
+  siteId    String   @map("site_id")
+  date      DateTime @db.Date
+  elderId   String?  @map("elder_id") @db.Uuid
+  direction String   // pickup / dropoff
+  fee       Decimal? @db.Decimal(10, 2)
+  notes     String?
+  createdAt DateTime @default(now()) @map("created_at")
+
+  site  Site   @relation(fields: [siteId], references: [id])
+  elder Elder? @relation(fields: [elderId], references: [id])
+
+  @@index([siteId, date])
+  @@map("driver_trips")
+}
+
+// ============================================================
+// 評鑑模組
+// ============================================================
+
+model Meeting {
+  id          String   @id @default(uuid()) @db.Uuid
+  siteId      String   @map("site_id")
+  date        DateTime @db.Date
+  title       String
+  content     String?
+  attendees   String[] @default([])
+  actionItems Json?    @map("action_items")
+  createdBy   String?  @map("created_by")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  site Site @relation(fields: [siteId], references: [id])
+
+  @@index([siteId, date])
+  @@map("meetings")
+}
+
+model TrackingItem {
+  id          String    @id @default(uuid()) @db.Uuid
+  siteId      String    @map("site_id")
+  title       String
+  description String?
+  category    String?
+  progress    Int       @default(0)
+  status      String    @default("pending") // pending/in_progress/done
+  dueDate     DateTime? @map("due_date") @db.Date
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  site Site @relation(fields: [siteId], references: [id])
+
+  @@index([siteId, status])
+  @@map("tracking_items")
+}

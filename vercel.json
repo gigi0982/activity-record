@@ -1,34 +1,7 @@
 {
-  "version": 2,
-  "builds": [
-    {
-      "src": "client/package.json",
-      "use": "@vercel/static-build",
-      "config": {
-        "distDir": "build"
-      }
-    },
-    {
-      "src": "server/api/index.js",
-      "use": "@vercel/node"
-    }
-  ],
-  "routes": [
-    {
-      "src": "/api/(.*)",
-      "dest": "/server/api/index.js"
-    },
-    {
-      "src": "/(.*)",
-      "dest": "/client/build/$1"
-    }
-  ],
-  "env": {
-    "NODE_ENV": "production"
-  },
-  "functions": {
-    "server/api/index.js": {
-      "maxDuration": 30
-    }
-  }
+  "framework": "nextjs",
+  "installCommand": "cd 新活動 && npm install",
+  "buildCommand": "cd 新活動 && npm run build",
+  "outputDirectory": "新活動/.next",
+  "regions": ["hnd1"]
 }

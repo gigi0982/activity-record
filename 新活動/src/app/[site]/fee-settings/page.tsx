@@ -17,6 +17,9 @@ export default async function FeeSettingsPage({
     monthlyFee?: number;
     mealFee?: number;
     transportFee?: number;
+    foreignTransportFee?: number;
+    selfFundedFee?: number;
+    driverFee?: number;
     notes?: string;
   };
 
@@ -65,6 +68,33 @@ export default async function FeeSettingsPage({
             type="number"
             name="transportFee"
             defaultValue={rates.transportFee ?? 0}
+            className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+          />
+        </div>
+        <div>
+          <label className="block text-sm font-medium text-gray-700 mb-1">外籍 / 特殊身份交通費（每趟）</label>
+          <input
+            type="number"
+            name="foreignTransportFee"
+            defaultValue={rates.foreignTransportFee ?? 115}
+            className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+          />
+        </div>
+        <div>
+          <label className="block text-sm font-medium text-gray-700 mb-1">自費活動費（每時段）</label>
+          <input
+            type="number"
+            name="selfFundedFee"
+            defaultValue={rates.selfFundedFee ?? 200}
+            className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+          />
+        </div>
+        <div>
+          <label className="block text-sm font-medium text-gray-700 mb-1">駕駛薪資（每趟）</label>
+          <input
+            type="number"
+            name="driverFee"
+            defaultValue={rates.driverFee ?? 115}
             className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
           />
         </div>

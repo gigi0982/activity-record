@@ -6,6 +6,8 @@ const { google } = require('googleapis');
 const admin = require('firebase-admin');
 require('dotenv').config();
 
+const lineWebhookRouter = require('./api/line-webhook');
+
 const app = express();
 const port = process.env.PORT || 5000;
 
@@ -44,6 +46,9 @@ const upload = multer({
 app.use(cors());
 app.use(express.json());
 app.use('/uploads', express.static('uploads')); // 靜態檔案服務
+
+// LINE Messaging API 路由（掛在 /api/line）
+app.use('/api/line', lineWebhookRouter);
 
 // Google Sheets 設定
 const sheets = google.sheets('v4');

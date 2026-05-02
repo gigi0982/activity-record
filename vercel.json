@@ -1,7 +1,7 @@
 {
   "framework": "nextjs",
   "installCommand": "cd 新活動 && npm install",
-  "buildCommand": "cd 新活動 && npm run build",
+  "buildCommand": "cd 新活動 && npm run build:vercel",
   "outputDirectory": "新活動/.next",
   "regions": ["hnd1"]
 }

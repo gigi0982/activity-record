@@ -63,7 +63,7 @@ export default async function ComparePage({
     <div className="max-w-3xl mx-auto p-4">
       <Link
         href={`/${siteId}/reports/quarterly`}
-        className="inline-flex items-center gap-1 text-gray-600 text-sm mb-4 hover:text-gray-800"
+        className="mb-4 inline-flex items-center gap-1 text-sm text-gray-700 hover:text-gray-900 focus-visible:ring-2 focus-visible:ring-sky-500/30"
       >
         <ArrowLeft className="w-4 h-4" />
         返回季度報表
@@ -80,11 +80,17 @@ export default async function ComparePage({
           <div className="flex gap-2">
             <input
               name="y1"
+              aria-label="A 季度年份"
               defaultValue={y1}
               type="number"
               className="w-24 px-2 py-1 border rounded text-sm"
             />
-            <select name="q1" defaultValue={q1} className="px-2 py-1 border rounded text-sm">
+            <select
+              name="q1"
+              aria-label="A 季度"
+              defaultValue={q1}
+              className="bg-white px-2 py-1 border rounded text-sm"
+            >
               {[1, 2, 3, 4].map((n) => (
                 <option key={n} value={n}>
                   Q{n}
@@ -98,11 +104,17 @@ export default async function ComparePage({
           <div className="flex gap-2">
             <input
               name="y2"
+              aria-label="B 季度年份"
               defaultValue={y2}
               type="number"
               className="w-24 px-2 py-1 border rounded text-sm"
             />
-            <select name="q2" defaultValue={q2} className="px-2 py-1 border rounded text-sm">
+            <select
+              name="q2"
+              aria-label="B 季度"
+              defaultValue={q2}
+              className="bg-white px-2 py-1 border rounded text-sm"
+            >
               {[1, 2, 3, 4].map((n) => (
                 <option key={n} value={n}>
                   Q{n}
@@ -113,7 +125,7 @@ export default async function ComparePage({
         </div>
         <button
           type="submit"
-          className="col-span-2 py-2 bg-indigo-600 text-white rounded-lg text-sm font-medium"
+          className="col-span-2 rounded-lg bg-indigo-600 py-2 text-sm font-medium text-white hover:bg-indigo-700 focus-visible:ring-2 focus-visible:ring-indigo-500/40"
         >
           比較
         </button>

@@ -26,6 +26,8 @@ export async function createTopic(siteId: string, formData: FormData) {
 export async function deleteTopic(siteId: string, id: string) {
   const user = await requireUser();
   guard(siteId, user);
+  const topic = await prisma.topic.findUnique({ where: { id } });
+  if (!topic || topic.siteId !== siteId) throw new Error('NOT_FOUND');
   await prisma.topic.update({ where: { id }, data: { isActive: false } });
   revalidatePath(`/${siteId}/topics`);
 }

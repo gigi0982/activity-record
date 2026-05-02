@@ -21,7 +21,7 @@ export default async function AdminUsersPage() {
     <div className="max-w-4xl mx-auto p-4">
       <Link
         href="/"
-        className="inline-flex items-center gap-1 text-gray-600 text-sm mb-4 hover:text-gray-800"
+        className="mb-4 inline-flex items-center gap-1 text-sm text-gray-700 hover:text-gray-900 focus-visible:ring-2 focus-visible:ring-sky-500/30"
       >
         <ArrowLeft className="w-4 h-4" />
         返回首頁
@@ -35,40 +35,70 @@ export default async function AdminUsersPage() {
       <form action={createUser} className="bg-white rounded-xl shadow-sm p-4 mb-4 space-y-3">
         <h2 className="text-sm font-semibold text-gray-700">新增帳號</h2>
         <div className="grid grid-cols-2 gap-3">
+          <label htmlFor="new-user-id" className="sr-only">
+            帳號 ID
+          </label>
           <input
+            id="new-user-id"
             name="id"
-            placeholder="帳號 ID"
+            aria-label="帳號 ID"
+            autoCapitalize="none"
+            autoComplete="username"
+            spellCheck={false}
+            placeholder="帳號 ID…"
             required
             className="px-3 py-2 border border-gray-300 rounded-lg text-sm"
           />
+          <label htmlFor="new-user-name" className="sr-only">
+            姓名
+          </label>
           <input
+            id="new-user-name"
             name="name"
-            placeholder="姓名"
+            aria-label="姓名"
+            autoComplete="name"
+            placeholder="姓名…"
             required
             className="px-3 py-2 border border-gray-300 rounded-lg text-sm"
           />
+          <label htmlFor="new-user-password" className="sr-only">
+            密碼
+          </label>
           <input
+            id="new-user-password"
             type="password"
             name="password"
-            placeholder="密碼"
+            aria-label="密碼"
+            autoComplete="new-password"
+            placeholder="密碼…"
             required
             className="px-3 py-2 border border-gray-300 rounded-lg text-sm"
           />
+          <label htmlFor="new-user-role" className="sr-only">
+            使用者角色
+          </label>
           <select
+            id="new-user-role"
             name="role"
+            aria-label="使用者角色"
             defaultValue="staff"
-            className="px-3 py-2 border border-gray-300 rounded-lg text-sm"
+            className="bg-white px-3 py-2 border border-gray-300 rounded-lg text-sm"
           >
             <option value="superAdmin">總管理員</option>
             <option value="financeAdmin">財務管理員</option>
             <option value="siteAdmin">據點管理員</option>
             <option value="staff">一般員工</option>
           </select>
+          <label htmlFor="new-user-site" className="sr-only">
+            所屬據點
+          </label>
           <select
+            id="new-user-site"
             name="siteId"
+            aria-label="所屬據點"
             required
             defaultValue=""
-            className="col-span-2 px-3 py-2 border border-gray-300 rounded-lg text-sm"
+            className="col-span-2 bg-white px-3 py-2 border border-gray-300 rounded-lg text-sm"
           >
             <option value="" disabled>
               選擇據點…
@@ -112,7 +142,8 @@ export default async function AdminUsersPage() {
               >
                 <button
                   type="submit"
-                  className="text-xs px-2 py-1 border rounded text-gray-600"
+                  aria-label={`${u.isActive ? '停用' : '啟用'} ${u.name}`}
+                  className="rounded border px-2 py-1 text-xs text-gray-700 hover:bg-gray-50 focus-visible:ring-2 focus-visible:ring-sky-500/30"
                 >
                   {u.isActive ? '停用' : '啟用'}
                 </button>
@@ -128,12 +159,15 @@ export default async function AdminUsersPage() {
               <input
                 type="password"
                 name="password"
-                placeholder="重設密碼"
+                aria-label={`${u.name} 的新密碼`}
+                autoComplete="new-password"
+                placeholder="重設密碼…"
                 className="flex-1 px-2 py-1 border border-gray-200 rounded text-xs"
               />
               <button
                 type="submit"
-                className="text-xs px-2 py-1 bg-amber-100 text-amber-700 rounded"
+                aria-label={`重設 ${u.name} 的密碼`}
+                className="rounded bg-amber-100 px-2 py-1 text-xs text-amber-800 hover:bg-amber-200 focus-visible:ring-2 focus-visible:ring-amber-400/40"
               >
                 重設
               </button>

@@ -5,14 +5,29 @@
   "scripts": {
     "dev": "next dev",
     "build": "prisma generate && next build",
+    "build:vercel": "prisma generate && next build --webpack",
     "deploy:release": "cd .. && bash ./scripts/deploy-new-activity.sh",
+    "debug:auth-env": "env | cut -d= -f1 | grep -E '(TOKEN|VERCEL|GITHUB|GH)_' | sort || true",
+    "debug:git-ssh": "cd .. && GIT_SSH_COMMAND='ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new' git ls-remote git@github.com:gigi0982/activity-record.git HEAD",
+    "debug:site-status": "curl -I -s -L https://new-activity-nine.vercel.app/ | head -20",
+    "debug:vercel-auth": "for p in \"$HOME/.vercel/auth.json\" \"$HOME/.config/vercel/auth.json\" \"$HOME/Library/Application Support/com.vercel.cli/auth.json\"; do if [ -f \"$p\" ]; then echo FOUND:$p; sed -n '1,80p' \"$p\"; fi; done",
+    "debug:vercel-projects": "cd .. && vercel projects ls",
+    "debug:vercel-whoami": "cd .. && vercel whoami",
+    "debug:vercel-projects-scope": "cd .. && vercel projects ls",
+    "debug:vercel-help": "cd .. && vercel --help | sed -n '1,160p'",
+    "debug:vercel-link-help": "cd .. && vercel link --help | sed -n '1,160p'",
+    "debug:vercel-alias-help": "vercel alias --help | sed -n '1,160p'",
+    "deploy:vercel-alias": "test -n \"$VERCEL_DEPLOYMENT_URL\" && vercel alias set \"$VERCEL_DEPLOYMENT_URL\" new-activity-nine.vercel.app",
+    "deploy:vercel-link": "vercel link --yes --project new-activity-nine",
+    "deploy:vercel-prod": "vercel --prod --yes",
     "start": "next start",
     "lint": "eslint",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
     "db:push": "prisma db push",
     "db:seed": "tsx prisma/seed.ts",
-    "db:studio": "prisma studio"
+    "db:studio": "prisma studio",
+    "import:elder-rosters": "tsx scripts/import-elder-rosters.ts"
   },
   "dependencies": {
     "@prisma/client": "^6.19.3",
@@ -22,7 +37,8 @@
     "next": "16.2.4",
     "prisma": "^6.19.3",
     "react": "19.2.4",
-    "react-dom": "19.2.4"
+    "react-dom": "19.2.4",
+    "read-excel-file": "^9.0.6"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4",

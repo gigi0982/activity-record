@@ -30,6 +30,7 @@ function LoginForm() {
         setLoading(false);
         return;
       }
+      window.sessionStorage.setItem('show-post-login-notices', '1');
       router.replace(from);
       router.refresh();
     } catch {
@@ -39,55 +40,82 @@ function LoginForm() {
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-sky-50 to-indigo-100 p-4">
-      <div className="w-full max-w-md bg-white rounded-2xl shadow-xl p-8">
+      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-sky-50 to-indigo-100 p-4">
+      <div className="w-full max-w-md rounded-2xl border border-white/70 bg-white/95 p-8 shadow-xl">
         <div className="flex justify-center mb-6">
           <div className="w-16 h-16 rounded-full bg-sky-100 flex items-center justify-center">
-            <LogIn className="w-8 h-8 text-sky-600" />
+            <LogIn aria-hidden="true" className="w-8 h-8 text-sky-700" />
           </div>
         </div>
-        <h1 className="text-2xl font-bold text-center text-gray-800 mb-2">失智據點活動紀錄系統</h1>
-        <p className="text-center text-gray-500 text-sm mb-8">請輸入帳號密碼登入</p>
+        <h1 className="mb-2 text-center text-2xl font-bold text-gray-800 text-balance">
+          失智據點活動紀錄系統
+        </h1>
+        <p className="mb-8 text-center text-sm text-gray-600">請輸入帳號密碼登入</p>
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1.5">帳號</label>
+            <label htmlFor="login-name" className="mb-1.5 block text-sm font-medium text-gray-700">
+              帳號
+            </label>
             <input
+              id="login-name"
+              name="name"
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
               autoComplete="username"
+              autoCapitalize="none"
+              spellCheck={false}
               required
-              className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-sky-500 focus:border-sky-500 outline-none transition"
-              placeholder="輸入帳號"
+              className="w-full rounded-lg border border-gray-300 px-4 py-3 focus:border-sky-500 focus-visible:ring-2 focus-visible:ring-sky-500/30"
+              placeholder="輸入帳號…"
             />
           </div>
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1.5">密碼</label>
+            <label
+              htmlFor="login-password"
+              className="mb-1.5 block text-sm font-medium text-gray-700"
+            >
+              密碼
+            </label>
             <input
+              id="login-password"
+              name="password"
               type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               autoComplete="current-password"
               required
-              className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-sky-500 focus:border-sky-500 outline-none transition"
-              placeholder="輸入密碼"
+              className="w-full rounded-lg border border-gray-300 px-4 py-3 focus:border-sky-500 focus-visible:ring-2 focus-visible:ring-sky-500/30"
+              placeholder="輸入密碼…"
             />
           </div>
 
-          {error && <div className="bg-red-50 text-red-700 text-sm px-4 py-2.5 rounded-lg">{error}</div>}
+          {error && (
+            <div
+              aria-live="polite"
+              role="alert"
+              className="rounded-lg bg-red-50 px-4 py-2.5 text-sm text-red-700"
+            >
+              {error}
+            </div>
+          )}
 
           <button
             type="submit"
             disabled={loading}
-            className="w-full py-3 bg-sky-600 text-white rounded-lg font-semibold hover:bg-sky-700 transition disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+            className="flex w-full items-center justify-center gap-2 rounded-lg bg-sky-600 py-3 font-semibold text-white hover:bg-sky-700 focus-visible:ring-2 focus-visible:ring-sky-500/40 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {loading ? <Loader2 className="w-5 h-5 animate-spin" /> : <LogIn className="w-5 h-5" />}
-            {loading ? '登入中...' : '登入'}
+            {loading ? (
+              <Loader2 aria-hidden="true" className="w-5 h-5 animate-spin" />
+            ) : (
+              <LogIn aria-hidden="true" className="w-5 h-5" />
+            )}
+            {loading ? '登入中…' : '登入'}
           </button>
         </form>
 
-        <p className="text-xs text-center text-gray-400 mt-6">© 2026 失智據點管理系統</p>
+        <p className="mt-6 text-center text-xs text-gray-500">© 2026 失智據點管理系統</p>
       </div>
     </div>
   );
@@ -95,7 +123,7 @@ function LoginForm() {
 
 export default function LoginPage() {
   return (
-    <Suspense fallback={<div className="min-h-screen flex items-center justify-center">載入中...</div>}>
+    <Suspense fallback={<div className="min-h-screen flex items-center justify-center">載入中…</div>}>
       <LoginForm />
     </Suspense>
   );

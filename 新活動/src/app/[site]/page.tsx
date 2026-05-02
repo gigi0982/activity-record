@@ -1,5 +1,8 @@
 import Link from 'next/link';
 import { getSiteConfig } from '@/config/sites';
+import { getCurrentUser } from '@/lib/session';
+import { getSiteNoticeBundle } from '@/lib/site-notices';
+import { createSiteNotice, deleteSiteNotice } from './notice-actions';
 import {
   ClipboardList,
   CalendarDays,
@@ -18,6 +21,11 @@ import {
   ChevronRight,
   Truck,
   MessageSquare,
+  BarChart3,
+  BellRing,
+  Megaphone,
+  TriangleAlert,
+  Trash2,
 } from 'lucide-react';
 
 export default async function SiteDashboard({
@@ -28,6 +36,8 @@ export default async function SiteDashboard({
   const { site: siteId } = await params;
   const siteConfig = getSiteConfig(siteId);
   if (!siteConfig) return <div>據點不存在</div>;
+  const [user, noticeBundle] = await Promise.all([getCurrentUser(), getSiteNoticeBundle(siteId)]);
+  const canManageNotices = !!user && user.role !== 'staff';
 
   const today = new Date();
   const dateStr = today.toLocaleDateString('zh-TW', {
@@ -54,6 +64,10 @@ export default async function SiteDashboard({
         { href: `/${siteId}/elders`, label: '長者名單', icon: Users },
         { href: `/${siteId}/health`, label: '健康紀錄', icon: Heart },
         { href: `/${siteId}/line-settings`, label: 'LINE 通知', icon: MessageSquare },
+        { href: `/${siteId}/elders/care-visits`, label: '關懷訪視紀錄', icon: ClipboardList },
+        { href: `/${siteId}/elders/satisfaction-surveys`, label: '滿意度調查', icon: Heart },
+        { href: `/${siteId}/elders/caregiver-burden-scales`, label: '照顧者負荷量表', icon: BarChart3 },
+        { href: `/${siteId}/elders/assessment-scales`, label: '長者評估量表', icon: FileSpreadsheet },
       ],
     },
     {
@@ -71,6 +85,8 @@ export default async function SiteDashboard({
       color: '#DC2626',
       items: [
         { href: `/${siteId}/reports/quarterly`, label: '季度報表', icon: TrendingUp },
+        { href: `/${siteId}/reports/evaluation-forms`, label: '評鑑表單', icon: FileSpreadsheet },
+        { href: `/${siteId}/reports/participation`, label: '長者活動分析', icon: BarChart3 },
         { href: `/${siteId}/reports/compare`, label: '季度比較', icon: GitCompare },
         { href: `/${siteId}/meetings`, label: '會議紀錄', icon: BookOpen },
         { href: `/${siteId}/tracking`, label: '執行追蹤', icon: CheckSquare },
@@ -79,8 +95,8 @@ export default async function SiteDashboard({
   ];
 
   return (
-    <div className="max-w-4xl mx-auto p-4 sm:p-5">
-      <div className="bg-white rounded-xl p-6 mb-8 shadow-sm border border-gray-100 relative overflow-hidden">
+    <div className="safe-area-x mx-auto max-w-6xl py-4 sm:py-5">
+      <div className="relative mb-5 overflow-hidden rounded-xl border border-gray-100 bg-white p-5 shadow-sm sm:mb-8 sm:p-6">
         <div className="flex items-center gap-2 text-sm text-gray-500 mb-2">
           <div className="w-2 h-2 rounded-full" style={{ background: siteConfig.color }} />
           <span className="font-medium">{siteConfig.name}</span>
@@ -89,37 +105,209 @@ export default async function SiteDashboard({
         <p className="text-sm text-gray-500">{dateStr}</p>
       </div>
 
-      <div className="grid grid-cols-2 gap-3 mb-8">
+      <div className="mb-6 grid grid-cols-1 gap-3 sm:mb-8 sm:grid-cols-2">
         <Link
           href={`/${siteId}/quick`}
-          className="rounded-xl p-5 bg-sky-600 text-white shadow-sm hover:bg-sky-700 transition flex items-center justify-center gap-3"
+          className="flex min-h-16 items-center justify-center gap-3 rounded-xl bg-sky-600 p-5 text-white shadow-sm transition hover:bg-sky-700"
         >
           <PenSquare className="w-5 h-5" />
           <span className="font-semibold">快速登記</span>
         </Link>
         <Link
           href={`/${siteId}/activities/new`}
-          className="rounded-xl p-5 bg-emerald-600 text-white shadow-sm hover:bg-emerald-700 transition flex items-center justify-center gap-3"
+          className="flex min-h-16 items-center justify-center gap-3 rounded-xl bg-emerald-600 p-5 text-white shadow-sm transition hover:bg-emerald-700"
         >
           <FilePlus className="w-5 h-5" />
           <span className="font-semibold">新增活動</span>
         </Link>
       </div>
 
+      <section className="mb-6 rounded-xl border border-gray-100 bg-white p-5 shadow-sm sm:mb-8">
+        <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="mb-1 flex items-center gap-2 text-sm font-semibold text-gray-800">
+              <BellRing className="h-4 w-4 text-amber-600" />
+              公告與提醒
+            </div>
+            <p className="text-sm text-gray-500">
+              登入後彈窗會顯示這裡的公告，以及診斷書與關懷訪視的逾期提醒。
+            </p>
+          </div>
+          <div className="rounded-full bg-gray-100 px-3 py-1 text-xs font-medium text-gray-600">
+            公告 {noticeBundle.manualNotices.length} 則 · 診斷書提醒 {noticeBundle.certificateReminders.length} 筆 · 關懷訪視提醒 {noticeBundle.careVisitReminders.length} 筆
+          </div>
+        </div>
+
+        {canManageNotices ? (
+          <form action={async (formData: FormData) => {
+            'use server';
+            await createSiteNotice(siteId, formData);
+          }} className="mb-4 grid gap-3 rounded-xl border border-sky-100 bg-sky-50/70 p-4 lg:grid-cols-[1.2fr_2fr_160px_auto]">
+            <input
+              name="title"
+              placeholder="公告標題"
+              required
+              className="rounded-lg border border-gray-300 px-3 py-2 text-sm"
+            />
+            <input
+              name="content"
+              placeholder="說明內容（選填）"
+              className="rounded-lg border border-gray-300 px-3 py-2 text-sm"
+            />
+            <input
+              type="date"
+              name="expiresAt"
+              className="rounded-lg border border-gray-300 px-3 py-2 text-sm"
+            />
+            <button
+              type="submit"
+              className="rounded-lg bg-sky-600 px-4 py-2 text-sm font-medium text-white hover:bg-sky-700"
+            >
+              新增公告
+            </button>
+          </form>
+        ) : null}
+
+        <div className="grid gap-4 xl:grid-cols-3">
+          <div className="space-y-3">
+            <div className="flex items-center gap-2 text-sm font-semibold text-gray-700">
+              <Megaphone className="h-4 w-4 text-sky-600" />
+              布告欄
+            </div>
+            {noticeBundle.manualNotices.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-gray-200 px-4 py-6 text-sm text-gray-400">
+                目前沒有公告
+              </div>
+            ) : (
+              noticeBundle.manualNotices.map((notice) => (
+                <div key={notice.id} className="rounded-xl border border-gray-100 bg-gray-50 px-4 py-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <div className="font-medium text-gray-800">{notice.title}</div>
+                      {notice.content ? (
+                        <p className="mt-1 text-sm text-gray-600">{notice.content}</p>
+                      ) : null}
+                      <div className="mt-2 text-xs text-gray-500">
+                        建立於 {notice.createdAt}
+                        {notice.expiresAt ? `｜公告至 ${notice.expiresAt}` : ''}
+                        {notice.createdBy ? `｜${notice.createdBy}` : ''}
+                      </div>
+                    </div>
+                    {canManageNotices ? (
+                      <form
+                        action={async () => {
+                          'use server';
+                          await deleteSiteNotice(siteId, notice.id);
+                        }}
+                      >
+                        <button
+                          type="submit"
+                          aria-label={`刪除公告 ${notice.title}`}
+                          className="rounded p-1 text-red-500 hover:bg-red-50"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </form>
+                    ) : null}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+
+          <div className="space-y-3">
+            <div className="flex items-center gap-2 text-sm font-semibold text-gray-700">
+              <TriangleAlert className="h-4 w-4 text-red-600" />
+              關懷訪視提醒
+            </div>
+            {noticeBundle.careVisitReminders.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-gray-200 px-4 py-6 text-sm text-gray-400">
+                目前沒有逾期的關懷訪視
+              </div>
+            ) : (
+              noticeBundle.careVisitReminders.map((reminder) => (
+                <Link
+                  key={reminder.id}
+                  href={`/${siteId}/elders/${reminder.elderId}`}
+                  className="block rounded-xl border border-red-200 bg-red-50 px-4 py-3"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-gray-800">{reminder.elderName}</span>
+                    <span className="rounded-full bg-red-100 px-2 py-0.5 text-xs font-medium text-red-700">
+                      {reminder.statusLabel}
+                    </span>
+                  </div>
+                  <div className="mt-1 text-sm text-gray-600">
+                    {reminder.intervalLabel}，應填日期 {reminder.nextDueDate}
+                    {reminder.latestVisitedAt ? `｜最近一次 ${reminder.latestVisitedAt}` : '｜目前尚未填寫'}
+                  </div>
+                  {reminder.latestNote ? (
+                    <div className="mt-1 text-xs text-gray-500 line-clamp-2">{reminder.latestNote}</div>
+                  ) : null}
+                </Link>
+              ))
+            )}
+          </div>
+
+          <div className="space-y-3">
+            <div className="flex items-center gap-2 text-sm font-semibold text-gray-700">
+              <TriangleAlert className="h-4 w-4 text-amber-600" />
+              診斷書更新提醒
+            </div>
+            {noticeBundle.certificateReminders.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-gray-200 px-4 py-6 text-sm text-gray-400">
+                目前沒有即將到期或逾期的診斷書
+              </div>
+            ) : (
+              noticeBundle.certificateReminders.map((reminder) => (
+                <Link
+                  key={reminder.id}
+                  href={`/${siteId}/elders/${reminder.elderId}`}
+                  className={`block rounded-xl border px-4 py-3 ${
+                    reminder.tone === 'red'
+                      ? 'border-red-200 bg-red-50'
+                      : 'border-amber-200 bg-amber-50'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-gray-800">{reminder.elderName}</span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-xs font-medium ${
+                        reminder.tone === 'red'
+                          ? 'bg-red-100 text-red-700'
+                          : 'bg-amber-100 text-amber-700'
+                      }`}
+                    >
+                      {reminder.statusLabel}
+                    </span>
+                  </div>
+                  <div className="mt-1 text-sm text-gray-600">
+                    文件日期 {reminder.documentDate}，到期日 {reminder.expiresAt}
+                  </div>
+                  {reminder.notes ? (
+                    <div className="mt-1 text-xs text-gray-500">{reminder.notes}</div>
+                  ) : null}
+                </Link>
+              ))
+            )}
+          </div>
+        </div>
+      </section>
+
       <div className="space-y-6">
         {menuItems.map((section) => (
           <div key={section.title}>
             <h3 className="text-sm font-bold text-gray-700 mb-3 px-1">{section.title}</h3>
-            <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
-              {section.items.map((item, idx) => {
+            <div className="grid overflow-hidden rounded-xl border border-gray-100 bg-white shadow-sm sm:grid-cols-2 lg:grid-cols-3">
+              {section.items.map((item) => {
                 const Icon = item.icon;
                 return (
                   <Link
                     key={item.href}
                     href={item.href}
-                    className="flex items-center justify-between px-4 py-3.5 hover:bg-sky-50 transition group"
+                    className="group flex min-h-16 items-center justify-between px-4 py-3.5 transition hover:bg-sky-50"
                     style={{
-                      borderBottom: idx < section.items.length - 1 ? '1px solid #f3f4f6' : 'none',
+                      borderBottom: '1px solid #f3f4f6',
                     }}
                   >
                     <div className="flex items-center gap-3">
@@ -131,7 +319,7 @@ export default async function SiteDashboard({
                       </div>
                       <span className="text-sm font-medium text-gray-800">{item.label}</span>
                     </div>
-                    <ChevronRight className="w-4 h-4 text-gray-400 group-hover:translate-x-0.5 transition" />
+                    <ChevronRight className="w-4 h-4 text-gray-500 group-hover:translate-x-0.5 transition" />
                   </Link>
                 );
               })}
@@ -140,7 +328,7 @@ export default async function SiteDashboard({
         ))}
       </div>
 
-      <p className="text-center text-xs text-gray-400 mt-10">© 2026 {siteConfig.name}</p>
+      <p className="mt-10 text-center text-xs text-gray-500">© 2026 {siteConfig.name}</p>
     </div>
   );
 }

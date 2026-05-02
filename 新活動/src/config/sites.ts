@@ -10,6 +10,7 @@ export interface SiteFeatures {
   healthTracking?: boolean;
   lineNotify?: boolean;
   photoUpload?: boolean;
+  driverAutoSend?: boolean;
 }
 
 export interface SiteFeeRates {
@@ -55,6 +56,7 @@ export const DEFAULT_FEATURES: Required<SiteFeatures> = {
   healthTracking: true,
   lineNotify: false,
   photoUpload: true,
+  driverAutoSend: false,
 };
 
 export const SITES: Record<string, SiteConfig> = {

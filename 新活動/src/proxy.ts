@@ -9,6 +9,7 @@ const PUBLIC_PATHS = [
   '/driver-pay',
   '/api/line/webhook',
   '/api/line/assign-driver',
+  '/api/cron/driver-salary',
 ];
 
 export async function proxy(request: NextRequest) {

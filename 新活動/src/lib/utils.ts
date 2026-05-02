@@ -20,6 +20,40 @@ export function getMonthRange(ym: string): { start: Date; end: Date } {
   };
 }
 
+export function getWeekRange(week: string): { start: Date; end: Date; displayEnd: Date } {
+  const match = /^(\d{4})-W(\d{2})$/.exec(week);
+  if (!match) {
+    throw new Error('週次格式錯誤');
+  }
+  const year = Number(match[1]);
+  const weekNo = Number(match[2]);
+  const jan4 = new Date(Date.UTC(year, 0, 4));
+  const jan4Day = jan4.getUTCDay() || 7;
+  const monday = new Date(jan4);
+  monday.setUTCDate(jan4.getUTCDate() - jan4Day + 1 + (weekNo - 1) * 7);
+  const friday = new Date(monday);
+  friday.setUTCDate(monday.getUTCDate() + 4);
+  return {
+    start: monday,
+    end: new Date(Date.UTC(monday.getUTCFullYear(), monday.getUTCMonth(), monday.getUTCDate() + 5)),
+    displayEnd: friday,
+  };
+}
+
+export function getCurrentWeekInput(referenceDate = new Date()) {
+  const date = new Date(Date.UTC(referenceDate.getFullYear(), referenceDate.getMonth(), referenceDate.getDate()));
+  const day = date.getUTCDay() || 7;
+  date.setUTCDate(date.getUTCDate() + 4 - day);
+  const yearStart = new Date(Date.UTC(date.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil((((date.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
+  return `${date.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
+}
+
+export function formatWeekLabel(week: string) {
+  const { start, displayEnd } = getWeekRange(week);
+  return `${start.toISOString().split('T')[0]} ～ ${displayEnd.toISOString().split('T')[0]}`;
+}
+
 /** 血壓狀態 */
 export function getBPStatus(systolic?: number | null, diastolic?: number | null): string | null {
   if (!systolic || !diastolic) return null;

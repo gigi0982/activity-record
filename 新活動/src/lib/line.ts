@@ -12,11 +12,27 @@ interface HealthNotifyPayload {
 
 const LINE_API = 'https://api.line.me/v2/bot/message/push';
 
-async function pushLine(userId: string, text: string) {
+export class LineConfigurationError extends Error {
+  constructor() {
+    super('LINE_CHANNEL_ACCESS_TOKEN is not set');
+    this.name = 'LineConfigurationError';
+  }
+}
+
+export class LinePushError extends Error {
+  constructor(
+    public readonly status: number,
+    body: string
+  ) {
+    super(`LINE push failed: ${status} ${body}`);
+    this.name = 'LinePushError';
+  }
+}
+
+export async function pushLineMessages(userId: string, messages: unknown[]) {
   const token = process.env.LINE_CHANNEL_ACCESS_TOKEN;
   if (!token) {
-    console.warn('LINE_CHANNEL_ACCESS_TOKEN not set; skip push');
-    return;
+    throw new LineConfigurationError();
   }
   const res = await fetch(LINE_API, {
     method: 'POST',
@@ -26,13 +42,31 @@ async function pushLine(userId: string, text: string) {
     },
     body: JSON.stringify({
       to: userId,
-      messages: [{ type: 'text', text }],
+      messages,
     }),
   });
   if (!res.ok) {
     const body = await res.text();
-    throw new Error(`LINE push failed: ${res.status} ${body}`);
+    throw new LinePushError(res.status, body);
   }
+}
+
+export async function pushLine(userId: string, text: string) {
+  await pushLineMessages(userId, [{ type: 'text', text }]);
+}
+
+export async function sendLineTestMessage(payload: {
+  lineUserId: string;
+  elderName: string;
+  siteName?: string;
+}) {
+  const lines = [
+    '【LINE通知測試】',
+    `長者：${payload.elderName}`,
+    payload.siteName ? `據點：${payload.siteName}` : null,
+    '這是一則測試訊息，代表家屬 LINE 通知已可正常接收。',
+  ].filter(Boolean);
+  await pushLine(payload.lineUserId, lines.join('\n'));
 }
 
 export async function notifyHealthAbnormal(payload: HealthNotifyPayload) {
@@ -59,5 +93,12 @@ export async function notifyHealthAbnormal(payload: HealthNotifyPayload) {
   }
   const text = lines.join('\n');
 
-  await Promise.allSettled(bindings.map((b) => pushLine(b.lineUserId, text)));
+  const results = await Promise.allSettled(bindings.map((b) => pushLine(b.lineUserId, text)));
+  const failures = results.filter((result) => result.status === 'rejected');
+  if (failures.length === results.length) {
+    throw failures[0].reason;
+  }
+  if (failures.length > 0) {
+    console.error(`LINE notify partially failed: ${failures.length}/${results.length}`);
+  }
 }

@@ -18,6 +18,9 @@ export default async function FeeSettingsPage({
     mealFee?: number;
     transportFee?: number;
     foreignTransportFee?: number;
+    caregiverTransportFee?: number;
+    caregiverMealFee?: number;
+    caregiverDriverFee?: number;
     selfFundedFee?: number;
     driverFee?: number;
     notes?: string;
@@ -81,6 +84,24 @@ export default async function FeeSettingsPage({
           />
         </div>
         <div>
+          <label className="block text-sm font-medium text-gray-700 mb-1">外傭交通費（每趟）</label>
+          <input
+            type="number"
+            name="caregiverTransportFee"
+            defaultValue={rates.caregiverTransportFee ?? 100}
+            className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+          />
+        </div>
+        <div>
+          <label className="block text-sm font-medium text-gray-700 mb-1">外傭餐費（每餐）</label>
+          <input
+            type="number"
+            name="caregiverMealFee"
+            defaultValue={rates.caregiverMealFee ?? 70}
+            className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+          />
+        </div>
+        <div>
           <label className="block text-sm font-medium text-gray-700 mb-1">自費活動費（每時段）</label>
           <input
             type="number"
@@ -95,6 +116,15 @@ export default async function FeeSettingsPage({
             type="number"
             name="driverFee"
             defaultValue={rates.driverFee ?? 115}
+            className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+          />
+        </div>
+        <div>
+          <label className="block text-sm font-medium text-gray-700 mb-1">外傭駕駛薪資（每趟）</label>
+          <input
+            type="number"
+            name="caregiverDriverFee"
+            defaultValue={rates.caregiverDriverFee ?? 100}
             className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
           />
         </div>

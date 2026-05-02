@@ -28,17 +28,22 @@ model Site {
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
 
-  users            User[]
-  elders           Elder[]
-  activities       Activity[]
-  healthRecords    HealthRecord[]
-  financeRecords   FinanceRecord[]
-  meetings         Meeting[]
-  schedules        Schedule[]
-  topics           Topic[]
-  trackingItems    TrackingItem[]
-  driverTrips      DriverTrip[]
-  lineBindings     LineBinding[]
+  users          User[]
+  elders         Elder[]
+  activities     Activity[]
+  healthRecords  HealthRecord[]
+  financeRecords FinanceRecord[]
+  meetings       Meeting[]
+  schedules      Schedule[]
+  topics         Topic[]
+  trackingItems  TrackingItem[]
+  driverTrips    DriverTrip[]
+  driverLineRecipients DriverLineRecipient[]
+  driverWeeklyStatements DriverWeeklyStatement[]
+  lineBindings   LineBinding[]
+  npiqAssessments ElderNpiqAssessment[]
+  diagnosisCertificates ElderDiagnosisCertificate[]
+  notices        SiteNotice[]
 
   @@map("sites")
 }
@@ -76,8 +81,26 @@ model Elder {
   name             String
   gender           String?
   birthDate        DateTime? @map("birth_date") @db.Date
+  caseNumber       String?   @map("case_number")
+  intakeDate       DateTime? @map("intake_date") @db.Date
+  diagnosisDate    DateTime? @map("diagnosis_date") @db.Date
+  bankPaymentCode  String?   @map("bank_payment_code")
+  paymentAddress   String?   @map("payment_address")
   cdrLevel         String?   @map("cdr_level")
+  cmsLevel         String?   @map("cms_level")
+  siteAssessment   SiteAssessmentGrade? @map("site_assessment")
+  caseSource       String?   @map("case_source")
+  followUpHospital String?   @map("follow_up_hospital")
+  bd03Quota        Decimal?  @map("bd03_quota") @db.Decimal(10, 2)
+  welfareStatus    String?   @map("welfare_status")
+  staticInterests  String[]  @default([]) @map("static_interests")
+  dynamicInterests String[]  @default([]) @map("dynamic_interests")
   emergencyContact Json?     @map("emergency_contact")
+  careVisitRecords Json?     @map("care_visit_records")
+  satisfactionSurveys Json?  @map("satisfaction_surveys")
+  caregiverBurdenScales Json? @map("caregiver_burden_scales")
+  feeOverrides     Json?     @map("fee_overrides")
+  isLivingAlone    Boolean   @default(false) @map("is_living_alone")
   isSelfFunded     Boolean   @default(false) @map("is_self_funded")
   isForeign        Boolean   @default(false) @map("is_foreign")
   isActive         Boolean   @default(true) @map("is_active")
@@ -90,9 +113,70 @@ model Elder {
   healthRecords HealthRecord[]
   driverTrips   DriverTrip[]
   lineBindings  LineBinding[]
+  npiqAssessments ElderNpiqAssessment[]
+  diagnosisCertificates ElderDiagnosisCertificate[]
 
   @@index([siteId, isActive])
+  @@index([siteId, isActive, name])
+  @@index([siteId, caseNumber])
   @@map("elders")
+}
+
+enum SiteAssessmentGrade {
+  A
+  B
+  C
+}
+
+model ElderNpiqAssessment {
+  id         String   @id @default(uuid()) @db.Uuid
+  siteId     String   @map("site_id")
+  elderId    String   @map("elder_id") @db.Uuid
+  assessedAt DateTime @map("assessed_at") @db.Date
+  score      Int
+  notes      String?
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  site  Site  @relation(fields: [siteId], references: [id])
+  elder Elder @relation(fields: [elderId], references: [id], onDelete: Cascade)
+
+  @@index([siteId, assessedAt])
+  @@index([elderId, assessedAt])
+  @@map("elder_npiq_assessments")
+}
+
+model ElderDiagnosisCertificate {
+  id           String   @id @default(uuid()) @db.Uuid
+  siteId       String   @map("site_id")
+  elderId      String   @map("elder_id") @db.Uuid
+  documentDate DateTime @map("document_date") @db.Date
+  notes        String?
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  site  Site  @relation(fields: [siteId], references: [id])
+  elder Elder @relation(fields: [elderId], references: [id], onDelete: Cascade)
+
+  @@index([siteId, documentDate])
+  @@index([elderId, documentDate])
+  @@map("elder_diagnosis_certificates")
+}
+
+model SiteNotice {
+  id        String    @id @default(uuid()) @db.Uuid
+  siteId    String    @map("site_id")
+  title     String
+  content   String?
+  expiresAt DateTime? @map("expires_at") @db.Date
+  createdBy String?   @map("created_by")
+  isActive  Boolean   @default(true) @map("is_active")
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+
+  site Site @relation(fields: [siteId], references: [id])
+
+  @@index([siteId, isActive])
+  @@index([siteId, expiresAt])
+  @@map("site_notices")
 }
 
 // ============================================================
@@ -121,16 +205,17 @@ model Activity {
   participants ActivityParticipant[]
 
   @@index([siteId, date])
+  @@index([siteId, date, time])
   @@map("activities")
 }
 
 model ActivityParticipant {
-  id               String   @id @default(uuid()) @db.Uuid
-  activityId       String   @map("activity_id") @db.Uuid
-  elderId          String   @map("elder_id") @db.Uuid
-  focusScore       Int?     @map("focus_score")
-  interactionScore Int?     @map("interaction_score")
-  attentionScore   Int?     @map("attention_score")
+  id               String  @id @default(uuid()) @db.Uuid
+  activityId       String  @map("activity_id") @db.Uuid
+  elderId          String  @map("elder_id") @db.Uuid
+  focusScore       Int?    @map("focus_score")
+  interactionScore Int?    @map("interaction_score")
+  attentionScore   Int?    @map("attention_score")
   level            String?
   notes            String?
 
@@ -139,27 +224,29 @@ model ActivityParticipant {
 
   @@unique([activityId, elderId])
   @@index([elderId])
+  @@index([elderId, activityId])
   @@map("activity_participants")
 }
 
 model Topic {
-  id       String   @id @default(uuid()) @db.Uuid
-  siteId   String   @map("site_id")
-  name     String
-  category String?
-  isActive Boolean  @default(true) @map("is_active")
+  id        String   @id @default(uuid()) @db.Uuid
+  siteId    String   @map("site_id")
+  name      String
+  category  String?
+  isActive  Boolean  @default(true) @map("is_active")
   createdAt DateTime @default(now()) @map("created_at")
 
   site Site @relation(fields: [siteId], references: [id])
 
   @@unique([siteId, name])
+  @@index([siteId, isActive])
   @@map("topics")
 }
 
 model Schedule {
   id        String   @id @default(uuid()) @db.Uuid
   siteId    String   @map("site_id")
-  weekday   Int      // 0-6 (Sun-Sat)
+  weekday   Int // 0-6 (Sun-Sat)
   timeSlot  String   @map("time_slot")
   topic     String
   leader    String?
@@ -198,26 +285,28 @@ model HealthRecord {
 
   @@index([elderId, date])
   @@index([siteId, date])
+  @@index([siteId, elderId, date, time])
   @@map("health_records")
 }
 
 model LineBinding {
-  id              String   @id @default(uuid()) @db.Uuid
-  siteId          String   @map("site_id")
-  elderId         String   @map("elder_id") @db.Uuid
-  lineUserId      String   @map("line_user_id")
-  relationship    String?
-  displayName     String?  @map("display_name")
-  notifyHealth    Boolean  @default(true) @map("notify_health")
-  notifyActivity  Boolean  @default(false) @map("notify_activity")
-  isActive        Boolean  @default(true) @map("is_active")
-  createdAt       DateTime @default(now()) @map("created_at")
+  id             String   @id @default(uuid()) @db.Uuid
+  siteId         String   @map("site_id")
+  elderId        String   @map("elder_id") @db.Uuid
+  lineUserId     String   @map("line_user_id")
+  relationship   String?
+  displayName    String?  @map("display_name")
+  notifyHealth   Boolean  @default(true) @map("notify_health")
+  notifyActivity Boolean  @default(false) @map("notify_activity")
+  isActive       Boolean  @default(true) @map("is_active")
+  createdAt      DateTime @default(now()) @map("created_at")
 
   site  Site  @relation(fields: [siteId], references: [id])
   elder Elder @relation(fields: [elderId], references: [id])
 
   @@index([siteId])
   @@index([elderId])
+  @@index([elderId, isActive, notifyHealth])
   @@map("line_bindings")
 }
 
@@ -246,6 +335,7 @@ model FinanceRecord {
 
   @@index([siteId, date])
   @@index([siteId, type, date])
+  @@index([siteId, date, createdBy, category])
   @@map("finance_records")
 }
 
@@ -254,7 +344,7 @@ model DriverTrip {
   siteId    String   @map("site_id")
   date      DateTime @db.Date
   elderId   String?  @map("elder_id") @db.Uuid
-  direction String   // pickup / dropoff
+  direction String // pickup / dropoff
   fee       Decimal? @db.Decimal(10, 2)
   notes     String?
   createdAt DateTime @default(now()) @map("created_at")
@@ -263,7 +353,56 @@ model DriverTrip {
   elder Elder? @relation(fields: [elderId], references: [id])
 
   @@index([siteId, date])
+  @@index([siteId, date, elderId])
   @@map("driver_trips")
+}
+
+model DriverLineRecipient {
+  id          String   @id @default(uuid()) @db.Uuid
+  siteId      String   @map("site_id")
+  lineUserId  String   @map("line_user_id")
+  displayName String?  @map("display_name")
+  notes       String?
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  site       Site                    @relation(fields: [siteId], references: [id])
+  statements DriverWeeklyStatement[]
+
+  @@index([siteId, isActive])
+  @@map("driver_line_recipients")
+}
+
+enum DriverWeeklyStatementStatus {
+  sent
+  acknowledged
+  confirmed
+  issue
+}
+
+model DriverWeeklyStatement {
+  id           String                      @id @default(uuid()) @db.Uuid
+  siteId       String                      @map("site_id")
+  recipientId  String                      @map("recipient_id") @db.Uuid
+  weekStart    DateTime                    @map("week_start") @db.Date
+  weekEnd      DateTime                    @map("week_end") @db.Date
+  totalFee     Decimal                     @map("total_fee") @db.Decimal(10, 2)
+  summaryJson  Json                        @map("summary_json")
+  detailJson   Json                        @map("detail_json")
+  token        String                      @unique
+  status       DriverWeeklyStatementStatus @default(sent)
+  responseNote String?                     @map("response_note")
+  sentAt       DateTime                    @default(now()) @map("sent_at")
+  respondedAt  DateTime?                   @map("responded_at")
+  detailSentAt DateTime?                   @map("detail_sent_at")
+
+  site      Site               @relation(fields: [siteId], references: [id])
+  recipient DriverLineRecipient @relation(fields: [recipientId], references: [id])
+
+  @@index([siteId, weekStart])
+  @@index([recipientId, sentAt])
+  @@map("driver_weekly_statements")
 }
 
 // ============================================================

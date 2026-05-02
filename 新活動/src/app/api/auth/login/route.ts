@@ -1,11 +1,10 @@
 import { NextResponse } from 'next/server';
-import { prisma } from '@/lib/prisma';
 import {
   SESSION_COOKIE,
   SESSION_MAX_AGE,
   createSessionToken,
-  verifyPassword,
 } from '@/lib/auth';
+import { authenticateUser } from '@/lib/login-provider';
 
 export const runtime = 'nodejs';
 
@@ -25,25 +24,16 @@ export async function POST(request: Request) {
   }
 
   try {
-    const user = await prisma.user.findUnique({ where: { name } });
-    if (!user || !user.isActive) {
-      return NextResponse.json({ success: false, message: '帳號或密碼錯誤' }, { status: 401 });
+    const result = await authenticateUser(name, password);
+    if (!result.success || !result.user) {
+      return NextResponse.json(
+        { success: false, message: result.message || '帳號或密碼錯誤' },
+        { status: 401 }
+      );
     }
 
-    const ok = await verifyPassword(password, user.passwordHash);
-    if (!ok) {
-      return NextResponse.json({ success: false, message: '帳號或密碼錯誤' }, { status: 401 });
-    }
-
-    const sessionUser = {
-      id: user.id,
-      name: user.name,
-      role: user.role as 'superAdmin' | 'financeAdmin' | 'siteAdmin' | 'staff',
-      siteId: user.siteId,
-    };
-
-    const token = await createSessionToken(sessionUser);
-    const res = NextResponse.json({ success: true, user: sessionUser });
+    const token = await createSessionToken(result.user);
+    const res = NextResponse.json({ success: true, user: result.user });
     res.cookies.set(SESSION_COOKIE, token, {
       httpOnly: true,
       sameSite: 'lax',

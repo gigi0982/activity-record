@@ -33,6 +33,17 @@ function parseParticipants(formData: FormData): ParticipantInput[] {
   return result;
 }
 
+async function ensureParticipantsBelongToSite(siteId: string, participants: ParticipantInput[]) {
+  const elderIds = Array.from(new Set(participants.map((participant) => participant.elderId).filter(Boolean)));
+  if (elderIds.length === 0) return;
+
+  const elders = await prisma.elder.findMany({
+    where: { siteId, id: { in: elderIds } },
+    select: { id: true },
+  });
+  if (elders.length !== elderIds.length) throw new Error('活動參與長者不屬於目前據點');
+}
+
 export async function createActivity(siteId: string, formData: FormData) {
   const user = await requireUser();
   guard(siteId, user);
@@ -52,6 +63,7 @@ export async function createActivity(siteId: string, formData: FormData) {
     .filter(Boolean);
 
   const participants = parseParticipants(formData);
+  await ensureParticipantsBelongToSite(siteId, participants);
 
   const activity = await prisma.activity.create({
     data: {
@@ -103,6 +115,7 @@ export async function updateActivity(siteId: string, activityId: string, formDat
     .filter(Boolean);
 
   const participants = parseParticipants(formData);
+  await ensureParticipantsBelongToSite(siteId, participants);
 
   await prisma.$transaction([
     prisma.activity.update({

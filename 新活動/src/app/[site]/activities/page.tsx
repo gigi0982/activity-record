@@ -19,7 +19,16 @@ export default async function ActivitiesPage({
 
   const activities = await prisma.activity.findMany({
     where: { siteId, date: { gte: start, lt: end } },
-    include: { _count: { select: { participants: true } } },
+    select: {
+      id: true,
+      date: true,
+      time: true,
+      topic: true,
+      activityName: true,
+      photos: true,
+      leader: true,
+      _count: { select: { participants: true } },
+    },
     orderBy: [{ date: 'desc' }, { time: 'desc' }],
   });
 
@@ -43,10 +52,14 @@ export default async function ActivitiesPage({
         <input
           type="month"
           name="month"
+          aria-label="查詢活動月份"
           defaultValue={month}
           className="px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white"
         />
-        <button type="submit" className="ml-2 px-4 py-2 bg-white border rounded-lg text-sm">
+        <button
+          type="submit"
+          className="ml-2 rounded-lg border bg-white px-4 py-2 text-sm hover:bg-gray-50 focus-visible:ring-2 focus-visible:ring-sky-500/30"
+        >
           查詢
         </button>
       </form>
@@ -91,7 +104,7 @@ export default async function ActivitiesPage({
         </div>
       )}
 
-      <p className="text-center text-xs text-gray-400 mt-6">共 {activities.length} 場活動</p>
+      <p className="mt-6 text-center text-xs text-gray-500">共 {activities.length} 場活動</p>
     </div>
   );
 }

@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { SubmitButton } from '@/components/SubmitButton';
 
 export interface Participant {
   elderId: string;
@@ -69,15 +70,18 @@ export function ActivityForm({
       </div>
 
       <div>
-        <label className="block text-sm font-medium text-gray-700 mb-1">
+        <label htmlFor="topic" className="block text-sm font-medium text-gray-700 mb-1">
           活動主題 <span className="text-red-500">*</span>
         </label>
         <input
+          id="topic"
           name="topic"
           list="topic-list"
           defaultValue={defaultValues.topic}
           required
-          className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-sky-500 outline-none"
+          autoComplete="off"
+          className="w-full rounded-lg border border-gray-300 px-3 py-2 focus:border-sky-500 focus-visible:ring-2 focus-visible:ring-sky-500/30"
+          placeholder="請選擇或輸入活動主題…"
         />
         {topicSuggestions.length > 0 && (
           <datalist id="topic-list">
@@ -166,12 +170,12 @@ export function ActivityForm({
         rows={4}
       />
 
-      <button
-        type="submit"
-        className="w-full py-3 bg-sky-600 text-white rounded-lg font-semibold hover:bg-sky-700"
-      >
-        {submitLabel}
-      </button>
+        <SubmitButton
+          pendingText="儲存中…"
+          className="w-full rounded-lg bg-sky-600 py-3 font-semibold text-white hover:bg-sky-700 focus-visible:ring-2 focus-visible:ring-sky-500/40 disabled:opacity-60"
+        >
+          {submitLabel}
+        </SubmitButton>
     </form>
   );
 }
@@ -193,16 +197,18 @@ function Field({
 }) {
   return (
     <div>
-      <label className="block text-sm font-medium text-gray-700 mb-1">
+      <label htmlFor={name} className="block text-sm font-medium text-gray-700 mb-1">
         {label} {required && <span className="text-red-500">*</span>}
       </label>
       <input
+        id={name}
         type={type}
         name={name}
         defaultValue={defaultValue}
         required={required}
         placeholder={placeholder}
-        className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-sky-500 outline-none"
+        autoComplete="off"
+        className="w-full rounded-lg border border-gray-300 px-3 py-2 focus:border-sky-500 focus-visible:ring-2 focus-visible:ring-sky-500/30"
       />
     </div>
   );
@@ -221,12 +227,15 @@ function TextArea({
 }) {
   return (
     <div>
-      <label className="block text-sm font-medium text-gray-700 mb-1">{label}</label>
+      <label htmlFor={name} className="block text-sm font-medium text-gray-700 mb-1">
+        {label}
+      </label>
       <textarea
+        id={name}
         name={name}
         defaultValue={defaultValue}
         rows={rows}
-        className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-sky-500 outline-none"
+        className="w-full rounded-lg border border-gray-300 px-3 py-2 focus:border-sky-500 focus-visible:ring-2 focus-visible:ring-sky-500/30"
       />
     </div>
   );
@@ -245,9 +254,10 @@ function ScoreSelect({
     <label className="block text-xs">
       <span className="text-gray-500">{label}</span>
       <select
+        aria-label={label}
         value={value ?? ''}
         onChange={(e) => onChange(e.target.value ? Number(e.target.value) : null)}
-        className="w-full mt-0.5 px-2 py-1 border border-gray-200 rounded text-sm"
+        className="mt-0.5 w-full rounded border border-gray-300 bg-white px-2 py-1 text-sm text-gray-800 focus:border-sky-500 focus-visible:ring-2 focus-visible:ring-sky-500/30"
       >
         <option value="">-</option>
         {[1, 2, 3, 4, 5].map((n) => (

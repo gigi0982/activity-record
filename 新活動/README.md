@@ -40,8 +40,11 @@
 ### 2. 環境變數
 ```
 DATABASE_URL       # Supabase Pooling (port 6543, ?pgbouncer=true)
-DIRECT_URL         # Supabase Direct (port 5432)
+DIRECT_URL         # 優先用 Supabase Direct (port 5432)；若目前網路無法直連，可暫時與 DATABASE_URL 相同
 AUTH_SECRET        # 至少 32 字元隨機字串
+AUTH_PROVIDER      # local 或 supabase
+SUPABASE_URL       # 若 AUTH_PROVIDER=supabase，直接查 public.users
+SUPABASE_SERVICE_ROLE_KEY  # 若 AUTH_PROVIDER=supabase，伺服器端使用
 LINE_CHANNEL_ACCESS_TOKEN  # 選填
 ```
 
@@ -62,6 +65,23 @@ npx tsx prisma/seed.ts
 npm install
 npm run dev   # http://localhost:3000
 ```
+
+## 批次匯入長者清冊
+將礁溪、羅東、冬瓜山三份 `.xlsx` 清冊放在專案上一層資料夾（預設 `/Users/feng/Downloads/活動紀錄`），檔名需包含對應據點名稱，系統會自動讀取檔案中的「服務中」清冊分頁。
+
+```bash
+cd 新活動
+npm run import:elder-rosters -- --dry-run   # 先預覽新增/更新筆數
+npm run import:elder-rosters                # 確認後寫入資料庫
+```
+
+若檔案放在其他資料夾：
+
+```bash
+npm run import:elder-rosters -- --dir /path/to/rosters
+```
+
+目前專案已實測可使用 **Supabase Auth（`public.users`）+ Supabase PostgreSQL pooler** 直接運行，不再依賴本機 Postgres fallback。
 
 ## 已驗證
 - `npx tsc --noEmit` ✅ 0 錯誤

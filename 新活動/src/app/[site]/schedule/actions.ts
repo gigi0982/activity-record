@@ -26,6 +26,8 @@ export async function createSchedule(siteId: string, formData: FormData) {
 export async function deleteSchedule(siteId: string, id: string) {
   const user = await requireUser();
   guard(siteId, user);
+  const schedule = await prisma.schedule.findUnique({ where: { id } });
+  if (!schedule || schedule.siteId !== siteId) throw new Error('NOT_FOUND');
   await prisma.schedule.delete({ where: { id } });
   revalidatePath(`/${siteId}/schedule`);
 }

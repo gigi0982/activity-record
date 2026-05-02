@@ -83,10 +83,15 @@ export default async function DriverReportPage({
       orderBy: { sentAt: 'desc' },
       take: 12,
     }),
-    prisma.site.findUnique({ where: { id: siteId }, select: { features: true } }),
+    prisma.site.findUnique({ where: { id: siteId }, select: { features: true, feeRates: true } }),
   ]);
 
   const autoSend = (site?.features as Record<string, unknown>)?.driverAutoSend === true;
+  const feeRates = (site?.feeRates as Record<string, number> | null) ?? {};
+  const driverRates =
+    feeRates.driverFee > 0 && feeRates.driverMinDaily > 0
+      ? { perTrip: feeRates.driverFee, minDaily: feeRates.driverMinDaily }
+      : undefined;
 
   // 本週是否已鎖定（有確認無誤的週薪單）
   const weekLocked = await prisma.driverWeeklyStatement.count({
@@ -94,7 +99,7 @@ export default async function DriverReportPage({
   }) > 0;
 
   const totalFee = trips.reduce((s, t) => s + (t.fee ? Number(t.fee) : 0), 0);
-  const weeklySummary = buildDriverWeeklySummary(weekRange.start, weeklyTrips);
+  const weeklySummary = buildDriverWeeklySummary(weekRange.start, weeklyTrips, driverRates);
 
   async function addAction(formData: FormData) {
     'use server';
@@ -216,6 +221,11 @@ export default async function DriverReportPage({
             <div className="mb-4 rounded-xl bg-orange-50 px-4 py-3 text-sm text-orange-800">
               週別：<span className="font-semibold">{formatWeekLabel(week)}</span>，本週薪資合計{' '}
               <span className="font-semibold">${weeklySummary.totalFee.toLocaleString()}</span>
+              {driverRates && (
+                <span className="ml-3 text-xs text-orange-600">
+                  每趟 ${driverRates.perTrip}，每日保底 ${driverRates.minDaily.toLocaleString()}
+                </span>
+              )}
               {weekLocked && (
                 <span className="ml-3 inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">
                   🔒 司機已確認無誤・薪資鎖定
@@ -458,6 +468,9 @@ function WeekdaySalaryCard({ day }: { day: DriverWeeklyDaySummary }) {
       <div className="mt-1 text-xs text-orange-700">{day.date}</div>
       <div className="mt-3 text-xl font-bold text-orange-600">${day.fee.toLocaleString()}</div>
       <div className="mt-1 text-xs text-orange-700">{day.tripCount} 趟</div>
+      {day.calcNote && (
+        <div className="mt-1 text-xs text-orange-500 leading-tight">{day.calcNote}</div>
+      )}
     </div>
   );
 }

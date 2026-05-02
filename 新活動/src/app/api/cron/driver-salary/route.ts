@@ -28,7 +28,7 @@ export async function GET(request: Request) {
 
   // 找出所有開啟自動發送的據點
   const sites = await prisma.site.findMany({
-    select: { id: true, name: true, features: true },
+    select: { id: true, name: true, features: true, feeRates: true },
   });
 
   const autoSendSites = sites.filter((site) => {
@@ -61,7 +61,13 @@ export async function GET(request: Request) {
           orderBy: [{ date: 'asc' }, { createdAt: 'asc' }],
         });
 
-        const summary = buildDriverWeeklySummary(weekRange.start, trips);
+        const feeRates = (site.feeRates as Record<string, number> | null) ?? {};
+        const driverRates =
+          feeRates.driverFee > 0 && feeRates.driverMinDaily > 0
+            ? { perTrip: feeRates.driverFee, minDaily: feeRates.driverMinDaily }
+            : undefined;
+
+        const summary = buildDriverWeeklySummary(weekRange.start, trips, driverRates);
         const token = crypto.randomUUID();
         const ackUrl = `${baseUrl}/driver-pay/${token}?action=ack`;
         const detailUrl = `${baseUrl}/driver-pay/${token}?action=detail`;
@@ -89,6 +95,7 @@ export async function GET(request: Request) {
             days: summary.days,
             ackUrl,
             detailUrl,
+            rates: driverRates,
           }),
         ]);
 

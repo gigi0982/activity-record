@@ -23,6 +23,7 @@ export default async function FeeSettingsPage({
     caregiverDriverFee?: number;
     selfFundedFee?: number;
     driverFee?: number;
+    driverMinDaily?: number;
     notes?: string;
   };
 
@@ -118,6 +119,30 @@ export default async function FeeSettingsPage({
             defaultValue={rates.driverFee ?? 115}
             className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
           />
+        </div>
+        <div>
+          <label className="block text-sm font-medium text-gray-700 mb-1">
+            駕駛每日保底薪資
+            <span className="ml-2 text-xs text-gray-400 font-normal">（設定後啟用保底機制）</span>
+          </label>
+          <input
+            type="number"
+            name="driverMinDaily"
+            defaultValue={rates.driverMinDaily ?? 0}
+            placeholder="例：1800"
+            className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+          />
+          {rates.driverFee && rates.driverMinDaily ? (
+            <div className="mt-2 rounded-lg bg-orange-50 border border-orange-100 px-3 py-2 text-xs text-orange-700">
+              💡 目前費率：每趟 ${rates.driverFee}，每日保底 ${rates.driverMinDaily}<br/>
+              計算方式：人次 × ${rates.driverFee} 與 ${rates.driverMinDaily} 取較高值<br/>
+              例如 15趟 → ${ Math.max(rates.driverMinDaily, 15 * rates.driverFee).toLocaleString() }（保底）；25趟 → ${ Math.max(rates.driverMinDaily, 25 * rates.driverFee).toLocaleString() }（25×${rates.driverFee}）
+            </div>
+          ) : (
+            <p className="mt-1 text-xs text-gray-400">
+              設為 0 表示不啟用保底（直接以每趟費率計算）。例：每趟 $90、保底 $1,800，則低於 20 趟時取保底。
+            </p>
+          )}
         </div>
         <div>
           <label className="block text-sm font-medium text-gray-700 mb-1">外傭駕駛薪資（每趟）</label>

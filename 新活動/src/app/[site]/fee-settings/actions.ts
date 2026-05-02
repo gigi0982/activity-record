@@ -26,6 +26,7 @@ export async function updateFeeRates(siteId: string, formData: FormData) {
     caregiverDriverFee: Number(formData.get('caregiverDriverFee') || 0),
     selfFundedFee: Number(formData.get('selfFundedFee') || 0),
     driverFee: Number(formData.get('driverFee') || 0),
+    driverMinDaily: Number(formData.get('driverMinDaily') || 0),
     notes: String(formData.get('notes') || ''),
   };
 

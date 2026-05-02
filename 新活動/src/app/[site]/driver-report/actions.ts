@@ -122,7 +122,16 @@ export async function sendDriverWeeklyStatement(siteId: string, formData: FormDa
     include: { elder: { select: { name: true } } },
     orderBy: [{ date: 'asc' }, { createdAt: 'asc' }],
   });
-  const summary = buildDriverWeeklySummary(weekRange.start, trips);
+
+  // 讀取據點費率（保底設定）
+  const siteData = await prisma.site.findUnique({ where: { id: siteId }, select: { feeRates: true, name: true } });
+  const feeRates = (siteData?.feeRates as Record<string, number> | null) ?? {};
+  const driverRates =
+    feeRates.driverFee > 0 && feeRates.driverMinDaily > 0
+      ? { perTrip: feeRates.driverFee, minDaily: feeRates.driverMinDaily }
+      : undefined;
+
+  const summary = buildDriverWeeklySummary(weekRange.start, trips, driverRates);
   const token = crypto.randomUUID();
   const baseUrl = getPublicAppUrl();
   const ackUrl = `${baseUrl}/driver-pay/${token}?action=ack`;
@@ -146,12 +155,13 @@ export async function sendDriverWeeklyStatement(siteId: string, formData: FormDa
     await pushLineMessages(recipient.lineUserId, [
       buildDriverWeeklySummaryFlex({
         recipientName: recipient.displayName,
-        siteName: getSiteConfig(siteId)?.name,
+        siteName: siteData?.name ?? getSiteConfig(siteId)?.name,
         weekLabel: `${weekRange.start.toISOString().split('T')[0]} ～ ${weekRange.displayEnd.toISOString().split('T')[0]}`,
         totalFee: summary.totalFee,
         days: summary.days,
         ackUrl,
         detailUrl,
+        rates: driverRates,
       }),
     ]);
   } catch (error) {
@@ -184,8 +194,17 @@ export async function sendDriverWeeklyDetailToLine(statementToken: string) {
   });
   if (!statement || !statement.recipient.isActive) throw new Error('STATEMENT_NOT_FOUND');
 
+  // 讀取據點費率
+  const siteData = await prisma.site.findUnique({ where: { id: statement.recipient.siteId }, select: { feeRates: true } });
+  const feeRates = (siteData?.feeRates as Record<string, number> | null) ?? {};
+  const driverRates =
+    feeRates.driverFee > 0 && feeRates.driverMinDaily > 0
+      ? { perTrip: feeRates.driverFee, minDaily: feeRates.driverMinDaily }
+      : undefined;
+
   const weekLabel = `${statement.weekStart.toISOString().split('T')[0]} ～ ${statement.weekEnd.toISOString().split('T')[0]}`;
   const baseUrl = getPublicAppUrl();
+  const days = Array.isArray(statement.summaryJson) ? (statement.summaryJson as never[]) : [];
   await pushLineMessages(
     statement.recipient.lineUserId,
     buildDriverWeeklyDetailMessages({
@@ -194,6 +213,8 @@ export async function sendDriverWeeklyDetailToLine(statementToken: string) {
       details: Array.isArray(statement.detailJson) ? (statement.detailJson as never[]) : [],
       confirmUrl: `${baseUrl}/driver-pay/${statement.token}?action=confirm`,
       issueUrl: `${baseUrl}/driver-pay/${statement.token}?action=issue`,
+      days,
+      rates: driverRates,
     })
   );
 

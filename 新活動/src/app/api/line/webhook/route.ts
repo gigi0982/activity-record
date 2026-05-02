@@ -66,12 +66,23 @@ function buildWelcomeCard(userId: string) {
         type: 'box',
         layout: 'vertical',
         paddingAll: '16px',
+        spacing: 'sm',
         contents: [
           {
             type: 'button',
-            action: { type: 'message', label: '🔍 查詢我的 User ID', text: '我的id' },
+            action: {
+              type: 'message',
+              label: '📤 發送 ID 給管理員',
+              text: `【登記申請】\n我的 LINE User ID：\n${userId}`,
+            },
             style: 'primary',
-            color: '#1A73E8',
+            color: '#27AE60',
+            height: 'sm',
+          },
+          {
+            type: 'button',
+            action: { type: 'message', label: '🔍 再次查詢我的 ID', text: '我的id' },
+            style: 'secondary',
             height: 'sm',
           },
         ],
@@ -112,7 +123,25 @@ function buildIdCard(userId: string) {
               { type: 'text', text: userId, size: 'xs', color: '#1A73E8', wrap: true, weight: 'bold' },
             ],
           },
-          { type: 'text', text: '請複製上方 ID 提供給管理員', size: 'xs', color: '#999999', wrap: true, margin: 'md' },
+          { type: 'text', text: '按下按鈕可自動將 ID 傳送給管理員', size: 'xs', color: '#999999', wrap: true, margin: 'md' },
+        ],
+      },
+      footer: {
+        type: 'box',
+        layout: 'vertical',
+        paddingAll: '12px',
+        contents: [
+          {
+            type: 'button',
+            action: {
+              type: 'message',
+              label: '📤 發送給管理員',
+              text: `【登記申請】\n我的 LINE User ID：\n${userId}`,
+            },
+            style: 'primary',
+            color: '#27AE60',
+            height: 'sm',
+          },
         ],
       },
     },
@@ -153,6 +182,16 @@ async function handleEvent(event: Record<string, unknown>) {
     const idKeywords = ['我的id', '我的 id', 'id', 'myid', 'userid', 'user id', '查詢id'];
     if (idKeywords.some((k) => text.includes(k)) && userId) {
       await replyMessage(replyToken, [buildIdCard(userId)]);
+      return;
+    }
+
+    // 按下「發送給管理員」按鈕觸發的訊息
+    const rawText = (msg.text ?? '').trim();
+    if (rawText.startsWith('【登記申請】') && userId) {
+      await replyMessage(replyToken, [{
+        type: 'text',
+        text: `✅ 已收到！\n\n管理員將盡快為您設定工作據點與費用，完成後系統會主動通知您。\n\n您的 ID：\n${userId}`,
+      }]);
       return;
     }
 

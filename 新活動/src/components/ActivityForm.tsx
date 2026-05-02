@@ -30,6 +30,7 @@ interface Props {
     photos?: string;
     participants?: Participant[];
   };
+  quickAttendance?: { amElderIds: string[]; pmElderIds: string[] };
   submitLabel: string;
 }
 
@@ -39,6 +40,7 @@ export function ActivityForm({
   topicSuggestions = [],
   defaultDate,
   defaultValues = {},
+  quickAttendance,
   submitLabel,
 }: Props) {
   const [participants, setParticipants] = useState<Participant[]>(
@@ -59,6 +61,18 @@ export function ActivityForm({
       prev.map((p) => (p.elderId === elderId ? { ...p, [key]: value } : p))
     );
   }
+
+  function applyAttendance(elderIds: string[]) {
+    setParticipants(
+      elderIds
+        .filter((id) => elders.some((e) => e.id === id))
+        .map((elderId) => participants.find((p) => p.elderId === elderId) ?? { elderId })
+    );
+  }
+
+  const hasQuick =
+    quickAttendance &&
+    (quickAttendance.amElderIds.length > 0 || quickAttendance.pmElderIds.length > 0);
 
   return (
     <form action={action} className="space-y-4">
@@ -114,9 +128,33 @@ export function ActivityForm({
       <Field label="所需材料" name="materials" defaultValue={defaultValues.materials} />
 
       <div>
-        <label className="block text-sm font-medium text-gray-700 mb-1">
-          參與長者（{participants.length} 人）
-        </label>
+        <div className="flex flex-wrap items-center gap-2 mb-1">
+          <label className="text-sm font-medium text-gray-700">
+            參與長者（{participants.length} 人）
+          </label>
+          {hasQuick && (
+            <>
+              {quickAttendance!.amElderIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => applyAttendance(quickAttendance!.amElderIds)}
+                  className="inline-flex items-center gap-1 rounded-full bg-green-100 px-3 py-0.5 text-xs font-semibold text-green-700 hover:bg-green-200 active:scale-95 transition-transform"
+                >
+                  ⚡ 帶入今日上午出席（{quickAttendance!.amElderIds.length} 人）
+                </button>
+              )}
+              {quickAttendance!.pmElderIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => applyAttendance(quickAttendance!.pmElderIds)}
+                  className="inline-flex items-center gap-1 rounded-full bg-orange-100 px-3 py-0.5 text-xs font-semibold text-orange-700 hover:bg-orange-200 active:scale-95 transition-transform"
+                >
+                  ⚡ 帶入今日下午出席（{quickAttendance!.pmElderIds.length} 人）
+                </button>
+              )}
+            </>
+          )}
+        </div>
         <div className="border border-gray-200 rounded-lg max-h-72 overflow-y-auto">
           {elders.length === 0 ? (
             <p className="p-4 text-sm text-gray-500 text-center">尚無長者，請先至「長者管理」建立</p>

@@ -2,13 +2,17 @@ import Link from 'next/link';
 import { ArrowLeft } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
 import { todayTW } from '@/lib/utils';
+import { QUICK_AUTO_CREATED_BY, AM_LABEL, PM_LABEL } from '@/lib/quick-registration';
 import { createActivity } from '../actions';
 import { ActivityForm } from '@/components/ActivityForm';
 
 export default async function NewActivityPage({ params }: { params: Promise<{ site: string }> }) {
   const { site: siteId } = await params;
+  const today = todayTW(); // YYYY-MM-DD
+  const [year, month, day] = today.split('-').map(Number);
+  const todayDate = new Date(Date.UTC(year, month - 1, day));
 
-  const [elders, topics] = await Promise.all([
+  const [elders, topics, amActivity, pmActivity] = await Promise.all([
     prisma.elder.findMany({
       where: { siteId, isActive: true },
       select: { id: true, name: true },
@@ -19,7 +23,24 @@ export default async function NewActivityPage({ params }: { params: Promise<{ si
       select: { name: true },
       orderBy: { name: 'asc' },
     }),
+    prisma.activity.findFirst({
+      where: { siteId, date: todayDate, time: AM_LABEL, createdBy: QUICK_AUTO_CREATED_BY },
+      include: { participants: { select: { elderId: true, notes: true } } },
+    }),
+    prisma.activity.findFirst({
+      where: { siteId, date: todayDate, time: PM_LABEL, createdBy: QUICK_AUTO_CREATED_BY },
+      include: { participants: { select: { elderId: true, notes: true } } },
+    }),
   ]);
+
+  // 只取「實到（regular）」的長者：regular 狀態的 notes 不含 [quickStatus:] 標記
+  const isRegular = (notes: string | null) =>
+    !notes?.includes('[quickStatus:unpaid]') && !notes?.includes('[quickStatus:pending]');
+
+  const quickAttendance = {
+    amElderIds: (amActivity?.participants ?? []).filter((p) => isRegular(p.notes)).map((p) => p.elderId),
+    pmElderIds: (pmActivity?.participants ?? []).filter((p) => isRegular(p.notes)).map((p) => p.elderId),
+  };
 
   async function action(formData: FormData) {
     'use server';
@@ -42,7 +63,8 @@ export default async function NewActivityPage({ params }: { params: Promise<{ si
           action={action}
           elders={elders}
           topicSuggestions={topics.map((t) => t.name)}
-          defaultDate={todayTW()}
+          defaultDate={today}
+          quickAttendance={quickAttendance}
           submitLabel="建立活動"
         />
       </div>

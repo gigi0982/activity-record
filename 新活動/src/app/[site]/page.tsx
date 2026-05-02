@@ -85,6 +85,7 @@ export default async function SiteDashboard({
       color: '#DC2626',
       items: [
         { href: `/${siteId}/reports/quarterly`, label: '季度報表', icon: TrendingUp },
+        { href: `/${siteId}/reports/satisfaction-summary`, label: '滿意度半年報', icon: Heart },
         { href: `/${siteId}/reports/evaluation-forms`, label: '評鑑表單', icon: FileSpreadsheet },
         { href: `/${siteId}/reports/participation`, label: '長者活動分析', icon: BarChart3 },
         { href: `/${siteId}/reports/compare`, label: '季度比較', icon: GitCompare },

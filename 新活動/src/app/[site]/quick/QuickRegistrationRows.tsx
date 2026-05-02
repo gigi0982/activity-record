@@ -44,7 +44,7 @@ type RowState = {
   selfPM: boolean;
 };
 
-const GRID_COLUMNS = '176px 196px repeat(2,104px) repeat(8,60px)';
+const GRID_COLUMNS = '176px 196px repeat(2,104px) repeat(6,60px)';
 
 export function QuickRegistrationRows({ elders }: { elders: QuickRegistrationRow[] }) {
   const [rows, setRows] = useState<Record<string, RowState>>(() =>
@@ -112,8 +112,6 @@ export function QuickRegistrationRows({ elders }: { elders: QuickRegistrationRow
         <div className="px-1 py-3 text-indigo-600">外回</div>
         <div className="px-1 py-3 text-orange-600">午餐</div>
         <div className="px-1 py-3 text-amber-600">外餐</div>
-        <div className="px-1 py-3 text-teal-600">自費上</div>
-        <div className="px-1 py-3 text-slate-600">自費下</div>
       </div>
       <div className="divide-y divide-gray-100">
         {elders.map((elder) => {
@@ -130,18 +128,14 @@ export function QuickRegistrationRows({ elders }: { elders: QuickRegistrationRow
               style={{ gridTemplateColumns: GRID_COLUMNS }}
             >
               <div className={`sticky left-0 z-10 h-full border-r border-gray-100 px-3 py-2 text-left ${stickyCellBg}`}>
-                <div className="text-lg font-bold leading-7 text-gray-900">{elder.name}</div>
-                <div className="mt-1 flex gap-1">
-                  {elder.isSelfFunded ? (
-                    <span className="rounded bg-amber-100 px-2 py-0.5 text-xs font-bold text-amber-700">
-                      自費
-                    </span>
-                  ) : null}
-                  {elder.isForeign ? (
-                    <span className="rounded bg-sky-100 px-2 py-0.5 text-xs font-bold text-sky-700">
-                      外傭
-                    </span>
-                  ) : null}
+                <div className="flex items-center gap-1.5 text-lg font-bold leading-7 text-gray-900">
+                  {elder.name}
+                  {elder.isSelfFunded && (
+                    <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-bold text-amber-700">自費</span>
+                  )}
+                  {elder.isForeign && (
+                    <span className="rounded bg-sky-100 px-1.5 py-0.5 text-xs font-bold text-sky-700">外傭</span>
+                  )}
                 </div>
               </div>
               <div className={`sticky left-[176px] z-10 h-full border-r border-gray-100 px-3 py-2 ${stickyCellBg}`}>
@@ -208,22 +202,6 @@ export function QuickRegistrationRows({ elders }: { elders: QuickRegistrationRow
                 ariaLabel={`${elder.name} 外傭用餐`}
                 checked={row.caregiverMeal}
                 onChange={(caregiverMeal) => updateRow(elder.id, { caregiverMeal })}
-              />
-              <QuickCheckbox
-                name="selfAM"
-                value={elder.id}
-                color="teal"
-                ariaLabel={`${elder.name} 上午自費`}
-                checked={row.selfAM}
-                onChange={(selfAM) => updateRow(elder.id, { selfAM })}
-              />
-              <QuickCheckbox
-                name="selfPM"
-                value={elder.id}
-                color="slate"
-                ariaLabel={`${elder.name} 下午自費`}
-                checked={row.selfPM}
-                onChange={(selfPM) => updateRow(elder.id, { selfPM })}
               />
             </div>
           );

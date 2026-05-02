@@ -284,8 +284,6 @@ export async function saveQuickAttendance(siteId: string, formData: FormData) {
   const caregiverDropoffPM = getCheckedSet(formData, 'caregiverDropoffPM');
   const meal = getCheckedSet(formData, 'meal');
   const caregiverMeal = getCheckedSet(formData, 'caregiverMeal');
-  const selfAM = getCheckedSet(formData, 'selfAM');
-  const selfPM = getCheckedSet(formData, 'selfPM');
   const selectedIds = new Set([
     ...slotAM.keys(),
     ...slotPM.keys(),
@@ -295,8 +293,6 @@ export async function saveQuickAttendance(siteId: string, formData: FormData) {
     ...caregiverDropoffPM,
     ...meal,
     ...caregiverMeal,
-    ...selfAM,
-    ...selfPM,
   ]);
 
   const [site, elders, monthlyDriverTrips] = await Promise.all([
@@ -374,25 +370,25 @@ export async function saveQuickAttendance(siteId: string, formData: FormData) {
       });
     }
 
-    if (billableAM && selfAM.has(elder.id)) {
+    if (billableAM && elder.isSelfFunded) {
       financeRecords.push({
         siteId,
         type: 'income',
         category: '自費活動費',
         amount: rates.selfFundedFee,
         date,
-        description: `${dateText} ${elder.name} 上午自費 × $${rates.selfFundedFee} ${quickMarker(elder.id, 'selfAM')}`,
+        description: `${dateText} ${elder.name} 上午自費活動 × $${rates.selfFundedFee} ${quickMarker(elder.id, 'selfAM')}`,
         createdBy: QUICK_AUTO_CREATED_BY,
       });
     }
-    if (billablePM && selfPM.has(elder.id)) {
+    if (billablePM && elder.isSelfFunded) {
       financeRecords.push({
         siteId,
         type: 'income',
         category: '自費活動費',
         amount: rates.selfFundedFee,
         date,
-        description: `${dateText} ${elder.name} 下午自費 × $${rates.selfFundedFee} ${quickMarker(elder.id, 'selfPM')}`,
+        description: `${dateText} ${elder.name} 下午自費活動 × $${rates.selfFundedFee} ${quickMarker(elder.id, 'selfPM')}`,
         createdBy: QUICK_AUTO_CREATED_BY,
       });
     }

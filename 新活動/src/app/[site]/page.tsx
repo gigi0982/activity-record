@@ -37,7 +37,7 @@ export default async function SiteDashboard({
   const siteConfig = getSiteConfig(siteId);
   if (!siteConfig) return <div>據點不存在</div>;
   const [user, noticeBundle] = await Promise.all([getCurrentUser(), getSiteNoticeBundle(siteId)]);
-  const canManageNotices = !!user && user.role !== 'staff';
+  const canManageNotices = !!user && user.role === 'superAdmin';
 
   const today = new Date();
   const dateStr = today.toLocaleDateString('zh-TW', {

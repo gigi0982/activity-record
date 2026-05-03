@@ -11,8 +11,10 @@ export default async function NewActivityPage({ params }: { params: Promise<{ si
   const today = todayTW(); // YYYY-MM-DD
   const [year, month, day] = today.split('-').map(Number);
   const todayDate = new Date(Date.UTC(year, month - 1, day));
+  // 0=Sun, 1=Mon, … 6=Sat (use UTC weekday of the Taiwan date)
+  const todayWeekday = todayDate.getUTCDay();
 
-  const [elders, topics, amActivity, pmActivity] = await Promise.all([
+  const [elders, topics, amActivity, pmActivity, todaySchedules] = await Promise.all([
     prisma.elder.findMany({
       where: { siteId, isActive: true },
       select: { id: true, name: true },
@@ -31,6 +33,11 @@ export default async function NewActivityPage({ params }: { params: Promise<{ si
       where: { siteId, date: todayDate, time: PM_LABEL, createdBy: QUICK_AUTO_CREATED_BY },
       include: { participants: { select: { elderId: true, notes: true } } },
     }),
+    prisma.schedule.findMany({
+      where: { siteId, weekday: todayWeekday, isActive: true },
+      select: { timeSlot: true, topic: true, leader: true },
+      orderBy: { timeSlot: 'asc' },
+    }),
   ]);
 
   // 只取「實到（regular）」的長者：regular 狀態的 notes 不含 [quickStatus:] 標記
@@ -40,6 +47,20 @@ export default async function NewActivityPage({ params }: { params: Promise<{ si
   const quickAttendance = {
     amElderIds: (amActivity?.participants ?? []).filter((p) => isRegular(p.notes)).map((p) => p.elderId),
     pmElderIds: (pmActivity?.participants ?? []).filter((p) => isRegular(p.notes)).map((p) => p.elderId),
+  };
+
+  // Map schedules to AM / PM hints by parsing start hour from timeSlot (e.g. "09:30-11:30")
+  const parseStartHour = (slot: string) => {
+    const m = slot.match(/^(\d{1,2}):/);
+    return m ? parseInt(m[1], 10) : 0;
+  };
+  const amSchedules = todaySchedules.filter((s) => parseStartHour(s.timeSlot) < 12);
+  const pmSchedules = todaySchedules.filter((s) => parseStartHour(s.timeSlot) >= 12);
+
+  const scheduleHints = {
+    weekdayName: ['週日', '週一', '週二', '週三', '週四', '週五', '週六'][todayWeekday],
+    am: amSchedules.map((s) => ({ timeSlot: s.timeSlot, topic: s.topic, leader: s.leader })),
+    pm: pmSchedules.map((s) => ({ timeSlot: s.timeSlot, topic: s.topic, leader: s.leader })),
   };
 
   async function action(formData: FormData) {
@@ -65,6 +86,7 @@ export default async function NewActivityPage({ params }: { params: Promise<{ si
           topicSuggestions={topics.map((t) => t.name)}
           defaultDate={today}
           quickAttendance={quickAttendance}
+          scheduleHints={scheduleHints}
           submitLabel="建立活動"
         />
       </div>

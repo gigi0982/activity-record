@@ -7,10 +7,17 @@ const WEEKDAY_NAMES = ['週日', '週一', '週二', '週三', '週四', '週五
 
 export default async function SchedulePage({ params }: { params: Promise<{ site: string }> }) {
   const { site: siteId } = await params;
-  const schedules = await prisma.schedule.findMany({
-    where: { siteId, isActive: true },
-    orderBy: [{ weekday: 'asc' }, { timeSlot: 'asc' }],
-  });
+  const [schedules, topics] = await Promise.all([
+    prisma.schedule.findMany({
+      where: { siteId, isActive: true },
+      orderBy: [{ weekday: 'asc' }, { timeSlot: 'asc' }],
+    }),
+    prisma.topic.findMany({
+      where: { siteId, isActive: true },
+      select: { name: true, category: true },
+      orderBy: [{ category: 'asc' }, { name: 'asc' }],
+    }),
+  ]);
 
   async function addAction(formData: FormData) {
     'use server';
@@ -22,6 +29,14 @@ export default async function SchedulePage({ params }: { params: Promise<{ site:
     weekday: idx,
     items: schedules.filter((s) => s.weekday === idx),
   }));
+
+  // Group topics by category for <optgroup>
+  const topicGroups = topics.reduce<Record<string, string[]>>((acc, t) => {
+    const key = t.category || '其他';
+    if (!acc[key]) acc[key] = [];
+    acc[key].push(t.name);
+    return acc;
+  }, {});
 
   return (
     <div className="max-w-3xl mx-auto p-4">
@@ -58,12 +73,30 @@ export default async function SchedulePage({ params }: { params: Promise<{ site:
             className="px-3 py-2 border border-gray-300 rounded-lg text-sm"
           />
         </div>
-        <input
-          name="topic"
-          placeholder="主題"
-          required
-          className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
-        />
+        {topics.length > 0 ? (
+          <select
+            name="topic"
+            required
+            className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+            defaultValue=""
+          >
+            <option value="" disabled>請選擇活動主題</option>
+            {Object.entries(topicGroups).sort(([a], [b]) => a.localeCompare(b)).map(([cat, names]) => (
+              <optgroup key={cat} label={cat}>
+                {names.map((n) => (
+                  <option key={n} value={n}>{n}</option>
+                ))}
+              </optgroup>
+            ))}
+          </select>
+        ) : (
+          <input
+            name="topic"
+            placeholder="主題（請先至活動主題庫新增主題）"
+            required
+            className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+          />
+        )}
         <input
           name="leader"
           placeholder="帶領者（選填）"

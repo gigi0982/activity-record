@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { CalendarDays } from 'lucide-react';
 import { SubmitButton } from '@/components/SubmitButton';
 
 export interface Participant {
@@ -10,6 +11,12 @@ export interface Participant {
   attentionScore?: number | null;
   level?: string | null;
   notes?: string | null;
+}
+
+interface ScheduleHint {
+  timeSlot: string;
+  topic: string;
+  leader: string | null;
 }
 
 interface Props {
@@ -31,6 +38,7 @@ interface Props {
     participants?: Participant[];
   };
   quickAttendance?: { amElderIds: string[]; pmElderIds: string[] };
+  scheduleHints?: { weekdayName: string; am: ScheduleHint[]; pm: ScheduleHint[] };
   submitLabel: string;
 }
 
@@ -41,11 +49,14 @@ export function ActivityForm({
   defaultDate,
   defaultValues = {},
   quickAttendance,
+  scheduleHints,
   submitLabel,
 }: Props) {
   const [participants, setParticipants] = useState<Participant[]>(
     defaultValues.participants || []
   );
+  const [topic, setTopic] = useState(defaultValues.topic ?? '');
+  const [leader, setLeader] = useState(defaultValues.leader ?? '');
 
   function toggleParticipant(elderId: string) {
     setParticipants((prev) => {
@@ -70,13 +81,55 @@ export function ActivityForm({
     );
   }
 
+  function applySchedule(hint: ScheduleHint) {
+    setTopic(hint.topic);
+    setLeader(hint.leader ?? '');
+  }
+
   const hasQuick =
     quickAttendance &&
     (quickAttendance.amElderIds.length > 0 || quickAttendance.pmElderIds.length > 0);
 
+  const hasSchedule =
+    scheduleHints && (scheduleHints.am.length > 0 || scheduleHints.pm.length > 0);
+
   return (
     <form action={action} className="space-y-4">
       <input type="hidden" name="participantsJson" value={JSON.stringify(participants)} />
+
+      {/* Schedule hints banner */}
+      {hasSchedule && (
+        <div className="rounded-xl border border-sky-200 bg-sky-50 px-4 py-3">
+          <div className="flex items-center gap-2 mb-2 text-sm font-semibold text-sky-700">
+            <CalendarDays className="w-4 h-4" />
+            今天（{scheduleHints!.weekdayName}）課表建議 — 點擊自動帶入
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {scheduleHints!.am.map((s, i) => (
+              <button
+                key={`am-${i}`}
+                type="button"
+                onClick={() => applySchedule(s)}
+                className="rounded-lg border border-sky-300 bg-white px-3 py-1.5 text-xs text-sky-800 hover:bg-sky-100 transition"
+              >
+                上午 {s.timeSlot}｜{s.topic}
+                {s.leader ? `｜${s.leader}` : ''}
+              </button>
+            ))}
+            {scheduleHints!.pm.map((s, i) => (
+              <button
+                key={`pm-${i}`}
+                type="button"
+                onClick={() => applySchedule(s)}
+                className="rounded-lg border border-indigo-300 bg-white px-3 py-1.5 text-xs text-indigo-800 hover:bg-indigo-50 transition"
+              >
+                下午 {s.timeSlot}｜{s.topic}
+                {s.leader ? `｜${s.leader}` : ''}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="grid grid-cols-2 gap-3">
         <Field label="日期" name="date" type="date" defaultValue={defaultDate} required />
@@ -91,7 +144,8 @@ export function ActivityForm({
           id="topic"
           name="topic"
           list="topic-list"
-          defaultValue={defaultValues.topic}
+          value={topic}
+          onChange={(e) => setTopic(e.target.value)}
           required
           autoComplete="off"
           className="w-full rounded-lg border border-gray-300 px-3 py-2 focus:border-sky-500 focus-visible:ring-2 focus-visible:ring-sky-500/30"
@@ -120,7 +174,16 @@ export function ActivityForm({
       />
 
       <div className="grid grid-cols-3 gap-3">
-        <Field label="帶領者" name="leader" defaultValue={defaultValues.leader} />
+        <div>
+          <label htmlFor="leader" className="block text-sm font-medium text-gray-700 mb-1">帶領者</label>
+          <input
+            id="leader"
+            name="leader"
+            value={leader}
+            onChange={(e) => setLeader(e.target.value)}
+            className="w-full rounded-lg border border-gray-300 px-3 py-2 focus:border-sky-500 focus-visible:ring-2 focus-visible:ring-sky-500/30"
+          />
+        </div>
         <Field label="協助者" name="coLeader" defaultValue={defaultValues.coLeader} />
         <Field label="記錄者" name="recorder" defaultValue={defaultValues.recorder} />
       </div>

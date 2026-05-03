@@ -25,12 +25,22 @@ export type CertificateReminderNotice = {
 
 export type SiteNoticePopupItem = {
   id: string;
-  kind: 'manual' | 'certificate' | 'careVisit';
+  kind: 'manual' | 'certificate' | 'careVisit' | 'assessmentAlert';
   title: string;
   content: string | null;
   meta: string;
   href: string;
   tone: 'slate' | 'amber' | 'red';
+};
+
+export type AssessmentAlertNotice = {
+  id: string;
+  elderId: string;
+  elderName: string;
+  cmsLevel: string | null;
+  cdrLevel: string | null;
+  alertLabel: string;
+  tone: 'red' | 'amber';
 };
 
 export type CareVisitReminderNotice = {
@@ -47,7 +57,7 @@ export type CareVisitReminderNotice = {
 
 export async function getSiteNoticeBundle(siteId: string) {
   const today = startOfUtcDay(new Date());
-  const [manualNotices, elders] = await Promise.all([
+  const [manualNotices, elders, assessmentElders] = await Promise.all([
     prisma.siteNotice.findMany({
       where: {
         siteId,
@@ -87,6 +97,18 @@ export async function getSiteNoticeBundle(siteId: string) {
           take: 1,
         },
       },
+      orderBy: { name: 'asc' },
+    }),
+    prisma.elder.findMany({
+      where: {
+        siteId,
+        isActive: true,
+        OR: [
+          { cmsLevel: { in: ['4', '5', '6', '7', '8'] } },
+          { cdrLevel: { in: ['2', '3'] } },
+        ],
+      },
+      select: { id: true, name: true, cmsLevel: true, cdrLevel: true },
       orderBy: { name: 'asc' },
     }),
   ]);
@@ -153,7 +175,34 @@ export async function getSiteNoticeBundle(siteId: string) {
     })
     .sort((a, b) => a.nextDueDate.localeCompare(b.nextDueDate));
 
+  const assessmentAlerts: AssessmentAlertNotice[] = assessmentElders.map((elder) => {
+    const parts: string[] = [];
+    const cdrVal = parseFloat(elder.cdrLevel || '0');
+    const cmsVal = parseInt(elder.cmsLevel || '0', 10);
+    if (cdrVal >= 2) parts.push(`CDR ${elder.cdrLevel} 分`);
+    if (cmsVal >= 4) parts.push(`CMS ${elder.cmsLevel} 級`);
+    const tone: 'red' | 'amber' = cdrVal >= 2 ? 'red' : 'amber';
+    return {
+      id: `assessment-${elder.id}`,
+      elderId: elder.id,
+      elderName: elder.name,
+      cmsLevel: elder.cmsLevel,
+      cdrLevel: elder.cdrLevel,
+      alertLabel: parts.join('、'),
+      tone,
+    } satisfies AssessmentAlertNotice;
+  });
+
   const popupItems: SiteNoticePopupItem[] = [
+    ...assessmentAlerts.map((alert) => ({
+      id: alert.id,
+      kind: 'assessmentAlert' as const,
+      title: `${alert.elderName} ${alert.alertLabel}，請盡快處理`,
+      content: null,
+      meta: '評估等級警示',
+      href: `/${siteId}/elders/${alert.elderId}`,
+      tone: alert.tone,
+    })),
     ...careVisitReminders.map((reminder) => ({
       id: reminder.id,
       kind: 'careVisit' as const,
@@ -187,6 +236,7 @@ export async function getSiteNoticeBundle(siteId: string) {
     manualNotices: formattedManualNotices,
     certificateReminders,
     careVisitReminders,
+    assessmentAlerts,
     popupItems,
   };
 }

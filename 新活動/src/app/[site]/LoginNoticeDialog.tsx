@@ -66,14 +66,18 @@ export function LoginNoticeDialog({ items }: { items: SiteNoticePopupItem[] }) {
               <div className="flex items-center gap-2 text-xs font-medium">
                 <span
                     className={`rounded-full px-2 py-0.5 ${
-                      item.kind === 'certificate' || item.kind === 'careVisit'
+                      item.kind === 'assessmentAlert'
+                        ? 'bg-red-100 text-red-700'
+                        : item.kind === 'certificate' || item.kind === 'careVisit'
                         ? item.tone === 'red'
                           ? 'bg-red-100 text-red-700'
                           : 'bg-amber-100 text-amber-700'
                       : 'bg-slate-200 text-slate-700'
                   }`}
                 >
-                  {item.kind === 'certificate'
+                  {item.kind === 'assessmentAlert'
+                    ? '評估等級警示'
+                    : item.kind === 'certificate'
                     ? '診斷書提醒'
                     : item.kind === 'careVisit'
                       ? '關懷訪視提醒'

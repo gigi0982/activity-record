@@ -135,7 +135,7 @@ export default async function SiteDashboard({
             </p>
           </div>
           <div className="rounded-full bg-gray-100 px-3 py-1 text-xs font-medium text-gray-600">
-            公告 {noticeBundle.manualNotices.length} 則 · 診斷書提醒 {noticeBundle.certificateReminders.length} 筆 · 關懷訪視提醒 {noticeBundle.careVisitReminders.length} 筆
+            公告 {noticeBundle.manualNotices.length} 則 · 診斷書提醒 {noticeBundle.certificateReminders.length} 筆 · 關懷訪視提醒 {noticeBundle.careVisitReminders.length} 筆{noticeBundle.assessmentAlerts.length > 0 ? ` · 評估警示 ${noticeBundle.assessmentAlerts.length} 筆` : ''}
           </div>
         </div>
 
@@ -169,7 +169,41 @@ export default async function SiteDashboard({
           </form>
         ) : null}
 
-        <div className="grid gap-4 xl:grid-cols-3">
+        <div className="grid gap-4 xl:grid-cols-4">
+          <div className="space-y-3">
+            <div className="flex items-center gap-2 text-sm font-semibold text-gray-700">
+              <TriangleAlert className="h-4 w-4 text-red-600" />
+              評估等級警示
+            </div>
+            {noticeBundle.assessmentAlerts.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-gray-200 px-4 py-6 text-sm text-gray-400">
+                目前無 CMS≥4 或 CDR≥2 的長者
+              </div>
+            ) : (
+              noticeBundle.assessmentAlerts.map((alert) => (
+                <Link
+                  key={alert.id}
+                  href={`/${siteId}/elders/${alert.elderId}`}
+                  className={`block rounded-xl border px-4 py-3 ${
+                    alert.tone === 'red'
+                      ? 'border-red-300 bg-red-50'
+                      : 'border-amber-200 bg-amber-50'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-gray-800">{alert.elderName}</span>
+                    <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${
+                      alert.tone === 'red' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-700'
+                    }`}>
+                      {alert.alertLabel}
+                    </span>
+                  </div>
+                  <div className="mt-1 text-sm text-red-700 font-medium">請盡快處理</div>
+                </Link>
+              ))
+            )}
+          </div>
+
           <div className="space-y-3">
             <div className="flex items-center gap-2 text-sm font-semibold text-gray-700">
               <Megaphone className="h-4 w-4 text-sky-600" />

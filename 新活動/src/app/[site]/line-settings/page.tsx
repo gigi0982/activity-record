@@ -1,7 +1,7 @@
 import Link from 'next/link';
-import { ArrowLeft, MessageSquare, Send, Trash2 } from 'lucide-react';
+import { ArrowLeft, Clock, MessageSquare, Send, Trash2, UserCheck, X } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
-import { createLineBinding, deleteLineBinding, testLineBinding } from './actions';
+import { createLineBinding, deleteLineBinding, dismissPendingRegistration, linkPendingRegistration, testLineBinding } from './actions';
 
 export default async function LineSettingsPage({
   params,
@@ -12,7 +12,7 @@ export default async function LineSettingsPage({
 }) {
   const { site: siteId } = await params;
   const sp = await searchParams;
-  const [elders, bindings] = await Promise.all([
+  const [elders, bindings, pendingList] = await Promise.all([
     prisma.elder.findMany({
       where: { siteId, isActive: true },
       select: { id: true, name: true },
@@ -22,6 +22,10 @@ export default async function LineSettingsPage({
       where: { siteId, isActive: true },
       include: { elder: { select: { name: true } } },
       orderBy: { createdAt: 'desc' },
+    }),
+    prisma.pendingFamilyRegistration.findMany({
+      where: { isLinked: false },
+      orderBy: { receivedAt: 'desc' },
     }),
   ]);
 
@@ -47,7 +51,7 @@ export default async function LineSettingsPage({
 
       {sp.test === 'success' && (
         <div className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-700">
-          測試訊息已送出，請請家屬確認 LINE 是否收到。
+          測試訊息已送出，請家屬確認 LINE 是否收到。
         </div>
       )}
       {sp.test === 'failed' && (
@@ -56,6 +60,101 @@ export default async function LineSettingsPage({
         </div>
       )}
 
+      {/* ── 待確認家屬登記 ─────────────────────────────────────────── */}
+      {pendingList.length > 0 && (
+        <section className="mb-6">
+          <h2 className="text-sm font-semibold text-amber-700 mb-2 flex items-center gap-1">
+            <Clock className="w-4 h-4" />
+            待處理的家屬登記申請（{pendingList.length}）
+          </h2>
+          <div className="bg-white rounded-xl shadow-sm divide-y border border-amber-200">
+            {pendingList.map((p) => (
+              <details key={p.id} className="group">
+                <summary className="flex items-center justify-between p-3 cursor-pointer list-none">
+                  <div>
+                    <div className="text-sm font-medium text-gray-800">
+                      {p.displayName ?? '未知姓名'}
+                      <span className="ml-2 text-xs font-normal text-amber-600 bg-amber-50 rounded px-1 py-0.5">
+                        待連結
+                      </span>
+                    </div>
+                    <div className="text-xs text-gray-500 font-mono">{p.lineUserId}</div>
+                    <div className="text-xs text-gray-400">
+                      {new Date(p.receivedAt).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' })}
+                    </div>
+                  </div>
+                  <div className="flex gap-1 shrink-0">
+                    <span className="text-xs text-sky-600 group-open:hidden">▼ 連結</span>
+                    <span className="text-xs text-sky-600 hidden group-open:inline">▲ 收起</span>
+                  </div>
+                </summary>
+
+                {/* 展開後：連結至長者的表單 */}
+                <form
+                  action={async (fd: FormData) => {
+                    'use server';
+                    await linkPendingRegistration(siteId, fd);
+                  }}
+                  className="border-t border-amber-100 bg-amber-50 p-3 space-y-2"
+                >
+                  <input type="hidden" name="pendingId" value={p.id} />
+                  <input type="hidden" name="lineUserId" value={p.lineUserId} />
+                  <select
+                    name="elderId"
+                    required
+                    defaultValue=""
+                    className="w-full bg-white px-3 py-2 border border-gray-300 rounded-lg text-sm"
+                  >
+                    <option value="" disabled>選擇對應長者…</option>
+                    {elders.map((e) => (
+                      <option key={e.id} value={e.id}>{e.name}</option>
+                    ))}
+                  </select>
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      name="displayName"
+                      defaultValue={p.displayName ?? ''}
+                      placeholder="家屬姓名（選填）"
+                      className="px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white"
+                    />
+                    <input
+                      name="relationship"
+                      placeholder="關係（子女／配偶…）"
+                      className="px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white"
+                    />
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="submit"
+                      className="flex-1 flex items-center justify-center gap-1 rounded-lg bg-green-500 py-2 text-sm font-medium text-white hover:bg-green-600"
+                    >
+                      <UserCheck className="w-4 h-4" />
+                      確認連結
+                    </button>
+                  </div>
+                </form>
+                <form
+                  action={async () => {
+                    'use server';
+                    await dismissPendingRegistration(siteId, p.id);
+                  }}
+                  className="px-3 pb-3 bg-amber-50"
+                >
+                  <button
+                    type="submit"
+                    className="w-full flex items-center justify-center gap-1 rounded-lg border border-gray-300 px-3 py-2 text-sm text-gray-600 hover:bg-gray-50"
+                  >
+                    <X className="w-4 h-4" />
+                    略過（不連結）
+                  </button>
+                </form>
+              </details>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* ── 新增綁定表單 ───────────────────────────────────────────── */}
       <form action={addAction} className="bg-white rounded-xl shadow-sm p-4 mb-4 space-y-3">
         <label htmlFor="line-elder-id" className="sr-only">
           選擇長者
@@ -133,6 +232,7 @@ export default async function LineSettingsPage({
         </button>
       </form>
 
+      {/* ── 已綁定清單 ─────────────────────────────────────────────── */}
       <div className="bg-white rounded-xl shadow-sm divide-y">
         {bindings.length === 0 ? (
           <p className="p-8 text-center text-sm text-gray-500">尚無綁定</p>

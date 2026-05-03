@@ -73,3 +73,51 @@ export async function testLineBinding(siteId: string, id: string) {
 
   redirect(`/${siteId}/line-settings?test=success`);
 }
+
+// ── 待確認家屬登記：連結至長者 ─────────────────────────────────────────────
+export async function linkPendingRegistration(siteId: string, formData: FormData) {
+  const user = await requireUser();
+  guard(siteId, user);
+
+  const pendingId = String(formData.get('pendingId') || '');
+  const elderId = String(formData.get('elderId') || '');
+  const lineUserId = String(formData.get('lineUserId') || '').trim();
+  if (!pendingId || !elderId || !lineUserId) throw new Error('必填欄位不可空白');
+
+  const elder = await prisma.elder.findUnique({ where: { id: elderId }, select: { siteId: true } });
+  if (!elder || elder.siteId !== siteId) throw new Error('長者不存在');
+
+  const displayName = String(formData.get('displayName') || '') || null;
+  const relationship = String(formData.get('relationship') || '') || null;
+
+  await prisma.$transaction([
+    prisma.lineBinding.create({
+      data: {
+        siteId,
+        elderId,
+        lineUserId,
+        displayName,
+        relationship,
+        notifyHealth: true,
+        notifyActivity: false,
+      },
+    }),
+    prisma.pendingFamilyRegistration.update({
+      where: { id: pendingId },
+      data: { isLinked: true },
+    }),
+  ]);
+
+  revalidatePath(`/${siteId}/line-settings`);
+}
+
+// ── 待確認家屬登記：略過（不連結）──────────────────────────────────────────
+export async function dismissPendingRegistration(siteId: string, pendingId: string) {
+  const user = await requireUser();
+  guard(siteId, user);
+  await prisma.pendingFamilyRegistration.update({
+    where: { id: pendingId },
+    data: { isLinked: true },
+  });
+  revalidatePath(`/${siteId}/line-settings`);
+}

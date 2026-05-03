@@ -49,13 +49,15 @@ export default async function NewActivityPage({ params }: { params: Promise<{ si
     pmElderIds: (pmActivity?.participants ?? []).filter((p) => isRegular(p.notes)).map((p) => p.elderId),
   };
 
-  // Map schedules to AM / PM hints by parsing start hour from timeSlot (e.g. "09:30-11:30")
-  const parseStartHour = (slot: string) => {
+  // Map schedules to AM / PM hints — supports both "上午"/"下午" and legacy "09:30-11:30" format
+  const isAmSlot = (slot: string) => {
+    if (slot === AM_LABEL) return true;
+    if (slot === PM_LABEL) return false;
     const m = slot.match(/^(\d{1,2}):/);
-    return m ? parseInt(m[1], 10) : 0;
+    return m ? parseInt(m[1], 10) < 12 : true;
   };
-  const amSchedules = todaySchedules.filter((s) => parseStartHour(s.timeSlot) < 12);
-  const pmSchedules = todaySchedules.filter((s) => parseStartHour(s.timeSlot) >= 12);
+  const amSchedules = todaySchedules.filter((s) => isAmSlot(s.timeSlot));
+  const pmSchedules = todaySchedules.filter((s) => !isAmSlot(s.timeSlot));
 
   const scheduleHints = {
     weekdayName: ['週日', '週一', '週二', '週三', '週四', '週五', '週六'][todayWeekday],

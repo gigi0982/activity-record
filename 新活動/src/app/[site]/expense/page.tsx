@@ -1,8 +1,9 @@
 import Link from 'next/link';
-import { ArrowLeft, Wallet, Trash2 } from 'lucide-react';
+import { ArrowLeft, Wallet, Trash2, UtensilsCrossed } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
 import { getMonthRange, todayTW } from '@/lib/utils';
 import { createFinance, deleteFinance } from './actions';
+import { QUICK_AUTO_CREATED_BY } from '@/lib/quick-registration';
 
 const EXPENSE_CATEGORIES = [
   '薪資',
@@ -34,6 +35,31 @@ export default async function ExpensePage({
     where: { siteId, type: 'expense', date: { gte: start, lt: end } },
     orderBy: { date: 'desc' },
   });
+
+  // 本月用餐統計：查詢快速登記自動產生的餐費收入記錄
+  const mealRecords = await prisma.financeRecord.findMany({
+    where: {
+      siteId,
+      createdBy: QUICK_AUTO_CREATED_BY,
+      category: { in: ['餐費收入', '外傭餐費收入'] },
+      date: { gte: start, lt: end },
+    },
+    select: { date: true, category: true },
+    orderBy: { date: 'asc' },
+  });
+
+  // 依日期分組統計用餐份數
+  const mealByDate = new Map<string, { elder: number; caregiver: number }>();
+  for (const r of mealRecords) {
+    const key = r.date.toISOString().split('T')[0];
+    const cur = mealByDate.get(key) ?? { elder: 0, caregiver: 0 };
+    if (r.category === '餐費收入') cur.elder += 1;
+    else cur.caregiver += 1;
+    mealByDate.set(key, cur);
+  }
+  const mealDays = [...mealByDate.entries()].sort(([a], [b]) => a.localeCompare(b));
+  const mealTotalElder = mealDays.reduce((s, [, v]) => s + v.elder, 0);
+  const mealTotalCaregiver = mealDays.reduce((s, [, v]) => s + v.caregiver, 0);
 
   const total = records.reduce((sum, r) => sum + Number(r.amount), 0);
 
@@ -123,6 +149,57 @@ export default async function ExpensePage({
           </span>
         </div>
       </div>
+
+      {/* ── 本月用餐統計核對表 ──────────────────────────────────── */}
+      {mealDays.length > 0 && (
+        <details className="mb-4 bg-white rounded-xl shadow-sm overflow-hidden">
+          <summary className="flex items-center gap-2 p-3 cursor-pointer font-semibold text-sm text-gray-700 hover:bg-gray-50">
+            <UtensilsCrossed className="w-4 h-4 text-orange-500" />
+            {month} 用餐統計核對表
+            <span className="ml-auto text-xs font-normal text-gray-400">
+              長者 {mealTotalElder} 份 ＋ 外傭 {mealTotalCaregiver} 份 ＝ 合計 {mealTotalElder + mealTotalCaregiver} 份
+            </span>
+          </summary>
+          <div className="border-t px-3 pb-3">
+            <p className="text-xs text-gray-500 mt-2 mb-2">
+              💡 核對建議：本表依快速登記自動產生，可對照廠商送餐紀錄或紙本簽收單。若有兩家廠商，可在支出登記備註欄分別填入廠商名稱（如「廠商A便當 20份」「廠商B便當 8份」）方便對帳。
+            </p>
+            <div className="overflow-auto">
+              <table className="w-full text-sm border-collapse">
+                <thead>
+                  <tr className="bg-orange-50 text-gray-600 text-xs">
+                    <th className="text-left p-2 border border-gray-200">日期</th>
+                    <th className="text-center p-2 border border-gray-200">長者用餐</th>
+                    <th className="text-center p-2 border border-gray-200">外傭用餐</th>
+                    <th className="text-center p-2 border border-gray-200 font-bold">合計</th>
+                    <th className="text-left p-2 border border-gray-200 text-gray-400">核對欄（紙本）</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {mealDays.map(([date, v]) => (
+                    <tr key={date} className="hover:bg-orange-50/50">
+                      <td className="p-2 border border-gray-200 font-mono text-xs">{date}</td>
+                      <td className="p-2 border border-gray-200 text-center">{v.elder > 0 ? `${v.elder} 份` : '—'}</td>
+                      <td className="p-2 border border-gray-200 text-center">{v.caregiver > 0 ? `${v.caregiver} 份` : '—'}</td>
+                      <td className="p-2 border border-gray-200 text-center font-bold text-orange-700">{v.elder + v.caregiver} 份</td>
+                      <td className="p-2 border border-gray-200 text-gray-300 text-xs">_____ 份 ✓</td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot>
+                  <tr className="bg-orange-50 font-bold text-sm">
+                    <td className="p-2 border border-gray-200">合計</td>
+                    <td className="p-2 border border-gray-200 text-center text-orange-700">{mealTotalElder} 份</td>
+                    <td className="p-2 border border-gray-200 text-center text-orange-700">{mealTotalCaregiver} 份</td>
+                    <td className="p-2 border border-gray-200 text-center text-orange-800">{mealTotalElder + mealTotalCaregiver} 份</td>
+                    <td className="p-2 border border-gray-200"></td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          </div>
+        </details>
+      )}
 
       <div className="bg-white rounded-xl shadow-sm divide-y">
         {records.length === 0 ? (

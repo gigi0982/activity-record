@@ -66,12 +66,14 @@ export default async function SchedulePage({ params }: { params: Promise<{ site:
               </option>
             ))}
           </select>
-          <input
+          <select
             name="timeSlot"
-            placeholder="時段 09:30-11:30"
             required
             className="px-3 py-2 border border-gray-300 rounded-lg text-sm"
-          />
+          >
+            <option value="上午">🌅 上午</option>
+            <option value="下午">🌆 下午</option>
+          </select>
         </div>
         {topics.length > 0 ? (
           <select
@@ -123,8 +125,10 @@ export default async function SchedulePage({ params }: { params: Promise<{ site:
                   className="flex items-center justify-between py-2 border-b last:border-0"
                 >
                   <div className="text-sm">
-                    <div className="text-gray-500 text-xs">{s.timeSlot}</div>
-                    <div>{s.topic}</div>
+                    <span className={`text-xs font-semibold px-1.5 py-0.5 rounded ${s.timeSlot === '上午' ? 'bg-amber-100 text-amber-700' : 'bg-indigo-100 text-indigo-700'}`}>
+                      {s.timeSlot === '上午' ? '🌅 上午' : '🌆 下午'}
+                    </span>
+                    <div className="mt-0.5">{s.topic}</div>
                     {s.leader && <div className="text-xs text-gray-400">帶領：{s.leader}</div>}
                   </div>
                   <form

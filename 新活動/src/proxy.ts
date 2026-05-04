@@ -8,6 +8,7 @@ const PUBLIC_PATHS = [
   '/manifest.webmanifest',
   '/driver-pay',
   '/api/line/webhook',
+  '/api/line-webhook',
   '/api/line/assign-driver',
   '/api/cron/driver-salary',
 ];

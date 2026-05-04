@@ -246,25 +246,43 @@ async function handleEvent(event: Record<string, unknown>) {
     const rawText = (msg.text ?? '').trim();
     const replyToken = event.replyToken as string;
 
-    // 查詢 ID
-    const idKeywords = ['我的id', '我的 id', 'id', 'myid', 'userid', 'user id', '查詢id'];
-    if (idKeywords.some((k) => text.includes(k)) && userId) {
-      await replyMessage(replyToken, [buildFamilyIdCard(userId)]);
-      return;
-    }
-
-    // 按下「傳送 ID 給工作人員」按鈕觸發的訊息 → 儲存待確認登記
+    // ★ 先檢查按鈕觸發的登記訊息（含「user id」，必須在 idKeywords 判斷之前）
     if (rawText.startsWith('【家屬登記】') && userId) {
       const displayName = await getLineDisplayName(userId);
       await prisma.pendingFamilyRegistration.upsert({
         where: { lineUserId: userId },
-        create: { lineUserId: userId, displayName, isLinked: false },
-        update: { displayName, isLinked: false },
+        create: { lineUserId: userId, displayName, isLinked: false, isAwaitingElderName: true },
+        update: { displayName, isLinked: false, isAwaitingElderName: true },
       });
       await replyMessage(replyToken, [{
         type: 'text',
-        text: `✅ 已收到您的登記申請！\n\n工作人員將盡快為您開通家屬通知服務。\n開通後您將收到長者健康狀態通知。\n\n您的 User ID：\n${userId}`,
+        text: `✅ 已收到您的登記申請！\n\n請問您要關注的長輩姓名是？\n（請直接回覆長輩的名字，例如：王小明）`,
       }]);
+      return;
+    }
+
+    // 家屬回覆長輩姓名（isAwaitingElderName 狀態）
+    if (userId) {
+      const pending = await prisma.pendingFamilyRegistration.findUnique({
+        where: { lineUserId: userId },
+      });
+      if (pending && !pending.isLinked && pending.isAwaitingElderName) {
+        await prisma.pendingFamilyRegistration.update({
+          where: { lineUserId: userId },
+          data: { elderNameHint: rawText, isAwaitingElderName: false },
+        });
+        await replyMessage(replyToken, [{
+          type: 'text',
+          text: `✅ 感謝您！\n\n長輩姓名：${rawText}\n\n工作人員將盡快為您開通家屬健康通知服務。開通後您將收到長者健康狀態通知。`,
+        }]);
+        return;
+      }
+    }
+
+    // 查詢 ID
+    const idKeywords = ['我的id', '我的 id', 'id', 'myid', 'userid', 'user id', '查詢id'];
+    if (idKeywords.some((k) => text.includes(k)) && userId) {
+      await replyMessage(replyToken, [buildFamilyIdCard(userId)]);
       return;
     }
   }

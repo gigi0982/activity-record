@@ -16,6 +16,7 @@ import { InterestFields } from '../InterestFields';
 import { ElderHistoryFields } from '../ElderHistoryFields';
 import { ElderCareFields } from '../ElderCareFields';
 import { ServiceApplicationField } from '../ServiceApplicationField';
+import { ElderFormWrapper } from '../ElderFormWrapper';
 import { updateElder, deleteElder } from '../actions';
 
 export default async function EditElderPage({
@@ -120,7 +121,7 @@ export default async function EditElderPage({
           </div>
         ) : null}
 
-        <form action={updateAction} className="space-y-4">
+        <ElderFormWrapper action={updateAction}>
           <div>
             <label className="block text-sm font-medium text-gray-700 mb-1">
               姓名 <span className="text-red-500">*</span>
@@ -382,7 +383,7 @@ export default async function EditElderPage({
           >
             儲存變更
           </SubmitButton>
-        </form>
+        </ElderFormWrapper>
 
         <form action={deleteAction} className="mt-3">
           <button

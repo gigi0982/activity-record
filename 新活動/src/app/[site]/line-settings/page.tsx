@@ -79,6 +79,14 @@ export default async function LineSettingsPage({
                       </span>
                     </div>
                     <div className="text-xs text-gray-500 font-mono">{p.lineUserId}</div>
+                    {p.elderNameHint && (
+                      <div className="text-xs text-green-700 font-medium mt-0.5">
+                        📋 家屬填寫長輩名：{p.elderNameHint}
+                      </div>
+                    )}
+                    {p.isAwaitingElderName && !p.elderNameHint && (
+                      <div className="text-xs text-amber-500 mt-0.5">⏳ 等待家屬回覆長輩姓名…</div>
+                    )}
                     <div className="text-xs text-gray-400">
                       {new Date(p.receivedAt).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' })}
                     </div>
@@ -110,6 +118,11 @@ export default async function LineSettingsPage({
                       <option key={e.id} value={e.id}>{e.name}</option>
                     ))}
                   </select>
+                  {p.elderNameHint && (
+                    <p className="text-xs text-green-700 bg-green-50 border border-green-200 rounded px-2 py-1">
+                      💡 家屬表示長輩為「<strong>{p.elderNameHint}</strong>」，請從上方選單確認對應長者
+                    </p>
+                  )}
                   <div className="grid grid-cols-2 gap-2">
                     <input
                       name="displayName"

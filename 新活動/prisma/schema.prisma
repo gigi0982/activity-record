@@ -312,11 +312,13 @@ model LineBinding {
 
 // 家屬加入 LINE bot 後自動建立待處理的 User ID 登記
 model PendingFamilyRegistration {
-  id          String   @id @default(uuid()) @db.Uuid
-  lineUserId  String   @unique @map("line_user_id")
-  displayName String?  @map("display_name")
-  isLinked    Boolean  @default(false) @map("is_linked")
-  receivedAt  DateTime @default(now()) @map("received_at")
+  id                 String   @id @default(uuid()) @db.Uuid
+  lineUserId         String   @unique @map("line_user_id")
+  displayName        String?  @map("display_name")
+  elderNameHint      String?  @map("elder_name_hint")
+  isAwaitingElderName Boolean @default(false) @map("is_awaiting_elder_name")
+  isLinked           Boolean  @default(false) @map("is_linked")
+  receivedAt         DateTime @default(now()) @map("received_at")
 
   @@map("pending_family_registrations")
 }

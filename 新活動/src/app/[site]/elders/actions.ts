@@ -1,5 +1,6 @@
 'use server';
 
+import { redirect } from 'next/navigation';
 import { revalidatePath } from 'next/cache';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
@@ -303,6 +304,7 @@ export async function createElder(siteId: string, formData: FormData) {
   });
 
   revalidatePath(`/${siteId}/elders`);
+  redirect(`/${siteId}/elders`);
 }
 
 export async function updateElder(siteId: string, elderId: string, formData: FormData) {

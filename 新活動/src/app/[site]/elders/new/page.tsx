@@ -7,6 +7,7 @@ import { InterestFields } from '../InterestFields';
 import { ElderHistoryFields } from '../ElderHistoryFields';
 import { ElderCareFields } from '../ElderCareFields';
 import { ServiceApplicationField } from '../ServiceApplicationField';
+import { ElderFormWrapper } from '../ElderFormWrapper';
 import { createElder } from '../actions';
 
 export default async function NewElderPage({ params }: { params: Promise<{ site: string }> }) {
@@ -30,7 +31,7 @@ export default async function NewElderPage({ params }: { params: Promise<{ site:
       <div className="bg-white rounded-xl shadow-sm p-6">
         <h1 className="text-xl font-bold text-gray-800 mb-6">新增長者</h1>
 
-        <form action={action} className="space-y-4">
+        <ElderFormWrapper action={action}>
           <Field label="姓名" name="name" required />
           <div className="grid grid-cols-2 gap-3">
             <Field label="個案編號" name="caseNumber" placeholder="例如 SMH112-274" />
@@ -115,7 +116,7 @@ export default async function NewElderPage({ params }: { params: Promise<{ site:
               建立
             </SubmitButton>
           </div>
-        </form>
+        </ElderFormWrapper>
       </div>
     </div>
   );

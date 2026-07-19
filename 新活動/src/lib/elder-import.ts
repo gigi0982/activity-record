@@ -8,6 +8,8 @@ export type ElderImportRow = {
   name: string;
   birthDate: string | null;
   intakeDate: string | null;
+  closureDate: string | null;
+  closureReason: string | null;
   cmsLevel: string | null;
   cdrLevel: string | null;
   caseSource: string | null;
@@ -27,7 +29,7 @@ type WorkbookSheet = {
 function cleanText(value: Cell) {
   const text = value instanceof Date ? formatDateValue(value) : String(value ?? '');
   const trimmed = text.trim();
-  if (!trimmed || trimmed === '/' || trimmed.toLowerCase() === 'na') return null;
+  if (!trimmed || trimmed === '/' || /^\\+$/.test(trimmed) || trimmed.toLowerCase() === 'na') return null;
   return trimmed;
 }
 
@@ -151,6 +153,20 @@ function isActiveRosterSheet(sheetName: string) {
   return /服務中|目前服務|在案|收案/.test(sheetName) && !/結案|已結案/.test(sheetName);
 }
 
+function extractSheetRocYear(sheetName: string) {
+  const match = sheetName.match(/(?:^|[^\d])(\d{2,3})年/);
+  return match ? Number(match[1]) : -1;
+}
+
+function rankRosterSheet(sheetName: string, siteShortName: string | null) {
+  return {
+    siteMatched: siteShortName ? Number(sheetName.includes(siteShortName)) : 0,
+    activeMatched: Number(isActiveRosterSheet(sheetName)),
+    exactServiceSheet: Number(/\(\s*\d*\s*服務中\s*\)/.test(sheetName) || /服務中/.test(sheetName)),
+    year: extractSheetRocYear(sheetName),
+  };
+}
+
 function pickRosterSheet(sheets: WorkbookSheet[], siteId?: string) {
   const candidates = sheets
     .map((sheet) => {
@@ -165,13 +181,17 @@ function pickRosterSheet(sheets: WorkbookSheet[], siteId?: string) {
   }
 
   const siteShortName = siteId ? getSiteShortName(siteId) : null;
-  const activeCandidates = candidates.filter((sheet) => isActiveRosterSheet(sheet.sheet));
-  const preferredCandidates = activeCandidates.length ? activeCandidates : candidates;
-  const siteMatched = siteShortName
-    ? preferredCandidates.find((sheet) => sheet.sheet.includes(siteShortName))
-    : null;
-
-  return siteMatched || preferredCandidates[0];
+  return [...candidates].sort((left, right) => {
+    const leftRank = rankRosterSheet(left.sheet, siteShortName);
+    const rightRank = rankRosterSheet(right.sheet, siteShortName);
+    return (
+      rightRank.siteMatched - leftRank.siteMatched ||
+      rightRank.activeMatched - leftRank.activeMatched ||
+      rightRank.year - leftRank.year ||
+      rightRank.exactServiceSheet - leftRank.exactServiceSheet ||
+      left.sheet.localeCompare(right.sheet)
+    );
+  })[0];
 }
 
 function buildNotes(row: Cell[], headers: Map<string, number>) {
@@ -183,8 +203,6 @@ function buildNotes(row: Cell[], headers: Map<string, number>) {
     [['參與時段', '上課時段'], '參與時段'],
     [['居住狀態', '同住情形'], '居住狀態'],
     [['個案特性', '特性'], '個案特性'],
-    [['結案日期'], '結案日期'],
-    [['結案原因'], '結案原因'],
   ] as const;
   const notes = noteFields
     .map(([columns, label]) => {
@@ -223,6 +241,8 @@ export function parseElderSheets(sheets: WorkbookSheet[], siteId?: string) {
       name,
       birthDate: parseFlexibleDate(getCell(row, headers, '出生日期', '出生年月日', '生日')),
       intakeDate: parseFlexibleDate(getCell(row, headers, '開案日期', '收案日期', '開案日', '收案日')),
+      closureDate: parseFlexibleDate(getCell(row, headers, '結案日期')),
+      closureReason: cleanText(getCell(row, headers, '結案原因')),
       cmsLevel: normalizeLevel(getCell(row, headers, 'CMS', 'CMS等級', 'CMS級數')),
       cdrLevel: normalizeLevel(getCell(row, headers, 'CDR分數', 'CDR(114)', 'CDR', 'CDR級數')),
       caseSource: cleanText(getCell(row, headers, '個案來源', '來源', '收案來源', '轉介來源')),
@@ -247,6 +267,8 @@ export function parseImportPayload(payload: string) {
       name: row.name.trim(),
       birthDate: row.birthDate || null,
       intakeDate: row.intakeDate || null,
+      closureDate: row.closureDate || null,
+      closureReason: row.closureReason || null,
       cmsLevel: row.cmsLevel || null,
       cdrLevel: row.cdrLevel || null,
       caseSource: row.caseSource || null,

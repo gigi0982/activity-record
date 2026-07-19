@@ -61,7 +61,7 @@ export default async function ServiceApplicationPage({
           <ArrowLeft className="h-4 w-4" />
           返回長者資料
         </Link>
-        <PrintButton />
+        <PrintButton label="匯出 PDF" />
       </div>
 
       <section className="rounded-2xl border border-gray-100 bg-white shadow-sm print:rounded-none print:border-0 print:shadow-none">
@@ -73,7 +73,7 @@ export default async function ServiceApplicationPage({
             <div>
               <h1 className="text-2xl font-bold text-gray-900">{siteConfig.name}服務使用規範暨服務申請表</h1>
               <p className="mt-1 text-sm text-gray-500">
-                通用版線上表單，可直接在平板填寫與簽名；列印時會帶入目前畫面內容。
+                現場可直接拿平板給家屬閱讀與簽名，完成後一鍵匯出 PDF，方便夾附到紙本病歷本。
               </p>
             </div>
           </div>

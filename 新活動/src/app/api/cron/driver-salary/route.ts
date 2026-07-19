@@ -11,13 +11,16 @@ import { getCurrentWeekInput, getWeekRange, formatWeekLabel } from '@/lib/utils'
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: Request) {
-  // 驗證 Vercel Cron Secret（CRON_SECRET 環境變數設定後才檢查）
-  const cronSecret = process.env.CRON_SECRET;
-  if (cronSecret) {
-    const authHeader = request.headers.get('authorization');
-    if (authHeader !== `Bearer ${cronSecret}`) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
+  const cronSecrets = [process.env.CRON_SECRET, process.env.CRON_SECRET_PREVIOUS]
+    .map((value) => String(value || '').trim())
+    .filter(Boolean);
+  if (cronSecrets.length === 0) {
+    return NextResponse.json({ error: 'CRON_SECRET is not configured' }, { status: 503 });
+  }
+
+  const authHeader = request.headers.get('authorization');
+  if (!cronSecrets.some((secret) => authHeader === `Bearer ${secret}`)) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
   const now = new Date();
@@ -97,7 +100,7 @@ export async function GET(request: Request) {
             detailUrl,
             rates: driverRates,
           }),
-        ]);
+        ], 'driver');
 
         results.push({ siteId: site.id, recipientId: recipient.id, name: recipient.displayName ?? '', success: true });
       } catch (error) {

@@ -1,17 +1,32 @@
 import Link from 'next/link';
-import { ArrowLeft, FileBarChart } from 'lucide-react';
+import { ArrowLeft, ChevronDown, FileBarChart, Lock, Unlock, Send } from 'lucide-react';
 import { ExcelDownloadButton, type ExcelSheet } from '@/components/ExcelDownloadButton';
+import { getSiteConfig } from '@/config/sites';
 import { prisma } from '@/lib/prisma';
-import { QUICK_AUTO_DRIVER_NOTE, isQuickElderTransportTrip } from '@/lib/quick-registration';
+import {
+  QUICK_AUTO_DRIVER_NOTE,
+  buildLunchReconciliation,
+  getQuickMealSourceLabels,
+  isQuickElderTransportTrip,
+  stripQuickSystemMarkers,
+} from '@/lib/quick-registration';
 import {
   BD03_TRANSPORT_UNIT_FEE,
-  calculateBd03Usage,
-  calculateTransportCopay,
+  calculateBd03FullFareAmount,
+  calculateBd03FullFareTripCount,
+  calculateBd03QuotaUsage,
+  calculateBd03RemainingQuota,
+  calculateTransportChargeTotal,
   formatCurrency,
   getWelfareStatusLabel,
+  isBd03OverQuota,
 } from '@/lib/transport-billing';
-import { getMonthRange } from '@/lib/utils';
+import { formatDate, getMonthRange } from '@/lib/utils';
+import { MONTHLY_LOCK_SCOPES, canManageMonthlyLocks, formatMonthlyLockScopeLabel } from '@/lib/monthly-lock';
+import { getActiveMonthlyLock } from '@/lib/monthly-lock-server';
+import { requireUser } from '@/lib/session';
 import { createFinance } from '../expense/actions';
+import { lockMonthlyData, requestMonthlyLockedChange, unlockMonthlyData } from './monthly-lock-actions';
 
 const INCOME_CATEGORIES = ['長照補助', '社會局', '自籌款', '家屬繳費', '其他收入'];
 const YUANTA_COMPANY = {
@@ -20,7 +35,6 @@ const YUANTA_COMPANY = {
   phone: '03-9553227',
   companyCode: '38200',
 };
-const YUANTA_DEFAULT_MESSAGE = '三星樂智據點祝您佳節愉快(ﾉ>ω<)ﾉ';
 const YUANTA_DEFAULT_NOTE = '請勿逾期繳費。便利商店繳費另需支付15元手續費。';
 const YUANTA_HEADERS = [
   '繳款人識別碼\n(限20位英數字)',
@@ -34,9 +48,9 @@ const YUANTA_HEADERS = [
   '備註\n(限80位中文字)',
   '交通費',
   '餐費',
-  '項目3',
-  '項目4',
-  '項目5',
+  '外傭車資',
+  '外傭餐費',
+  '課程活動費（自費）',
   '項目6',
   '項目7',
   '項目8',
@@ -53,9 +67,21 @@ type YuantaChargeRow = {
   address: string;
   transportFee: number;
   mealFee: number;
+  caregiverTransportFee: number;
+  caregiverMealFee: number;
   selfFundedFee: number;
   total: number;
   errors: string[];
+};
+
+type FinanceSummaryRecord = {
+  id: string;
+  type: 'income' | 'expense';
+  category: string;
+  amount: unknown;
+  date: Date;
+  description: string | null;
+  createdBy: string | null;
 };
 
 function lastDayOfMonth(month: string) {
@@ -92,6 +118,14 @@ function padYuantaRow(row: string[]) {
   return [...row, ...Array(Math.max(0, YUANTA_HEADERS.length - row.length)).fill('')].slice(0, YUANTA_HEADERS.length);
 }
 
+function getDefaultFeeName(siteName: string) {
+  return `${siteName}費用`;
+}
+
+function getDefaultMessage(siteName: string) {
+  return `${siteName}祝您佳節愉快(ﾉ>ω<)ﾉ`;
+}
+
 function validateYuantaRow(row: Omit<YuantaChargeRow, 'errors'>, message: string, note: string) {
   const errors: string[] = [];
   if (!row.code) errors.push('缺繳款人識別碼');
@@ -106,11 +140,34 @@ function validateYuantaRow(row: Omit<YuantaChargeRow, 'errors'>, message: string
   return errors;
 }
 
+type YuantaCharge = Omit<YuantaChargeRow, 'elderId' | 'code' | 'name' | 'address' | 'total' | 'errors'>;
+
+const YUANTA_CATEGORY_TO_CHARGE_FIELD = {
+  交通自付額: 'transportFee',
+  餐費收入: 'mealFee',
+  外傭交通費: 'caregiverTransportFee',
+  外傭餐費收入: 'caregiverMealFee',
+  自費活動費: 'selfFundedFee',
+} as const satisfies Record<string, keyof YuantaCharge>;
+
+const YUANTA_CHARGE_CATEGORIES = Object.keys(YUANTA_CATEGORY_TO_CHARGE_FIELD);
+
+function createEmptyYuantaCharge(): YuantaCharge {
+  return {
+    transportFee: 0,
+    mealFee: 0,
+    caregiverTransportFee: 0,
+    caregiverMealFee: 0,
+    selfFundedFee: 0,
+  };
+}
+
 function buildYuantaChargeRows({
   records,
   elders,
   message,
   note,
+  transportFeesByElderId,
 }: {
   records: Array<{ category: string; amount: unknown; description: string | null }>;
   elders: Array<{
@@ -122,23 +179,28 @@ function buildYuantaChargeRows({
   }>;
   message: string;
   note: string;
+  transportFeesByElderId: Map<string, number>;
 }) {
   const elderMap = new Map(elders.map((elder) => [elder.id, elder]));
-  const chargeMap = new Map<string, { transportFee: number; mealFee: number; selfFundedFee: number }>();
+  const chargeMap = new Map<string, YuantaCharge>();
   const unassignedRecords: string[] = [];
 
+  for (const [elderId, transportFee] of transportFeesByElderId.entries()) {
+    if (!elderMap.has(elderId) || transportFee <= 0) continue;
+    chargeMap.set(elderId, { ...createEmptyYuantaCharge(), transportFee });
+  }
+
   for (const record of records) {
-    if (!['餐費收入', '交通自付額', '自費活動費'].includes(record.category)) continue;
+    if (!YUANTA_CHARGE_CATEGORIES.includes(record.category)) continue;
+    if (record.category === '交通自付額') continue;
     const elderId = extractQuickElderId(record.description);
     if (!elderId || !elderMap.has(elderId)) {
       unassignedRecords.push(`${record.category} ${money(record.amount)}`);
       continue;
     }
-    const charge = chargeMap.get(elderId) ?? { transportFee: 0, mealFee: 0, selfFundedFee: 0 };
-    if (record.category === '餐費收入') charge.mealFee += money(record.amount);
-    if (record.category === '交通自付額') charge.transportFee += money(record.amount);
-    if (record.category === '自費活動費') charge.selfFundedFee += money(record.amount);
-    chargeMap.set(elderId, charge);
+    const field = YUANTA_CATEGORY_TO_CHARGE_FIELD[record.category as keyof typeof YUANTA_CATEGORY_TO_CHARGE_FIELD];
+    const charge = chargeMap.get(elderId) ?? createEmptyYuantaCharge();
+    chargeMap.set(elderId, { ...charge, [field]: charge[field] + money(record.amount) });
   }
 
   const rows = [...chargeMap.entries()]
@@ -151,7 +213,12 @@ function buildYuantaChargeRows({
         name: elder.name.trim(),
         address: (elder.paymentAddress || '').trim(),
         ...charge,
-        total: charge.transportFee + charge.mealFee + charge.selfFundedFee,
+        total:
+          charge.transportFee +
+          charge.mealFee +
+          charge.caregiverTransportFee +
+          charge.caregiverMealFee +
+          charge.selfFundedFee,
       };
       return { ...row, errors: validateYuantaRow(row, message, note) };
     })
@@ -199,6 +266,8 @@ function buildYuantaSheet({
         note,
         String(row.transportFee),
         String(row.mealFee),
+        row.caregiverTransportFee > 0 ? String(row.caregiverTransportFee) : '',
+        row.caregiverMealFee > 0 ? String(row.caregiverMealFee) : '',
         row.selfFundedFee > 0 ? String(row.selfFundedFee) : '',
       ])
     ),
@@ -225,17 +294,20 @@ export default async function FeesPage({
   const now = new Date();
   const defaultMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
   const month = sp.month || defaultMonth;
+  const siteName = getSiteConfig(siteId)?.name || '樂智據點';
+  const mealSourceLabels = getQuickMealSourceLabels(siteId);
   const period = periodFromMonth(month);
   const dueDateInput = sp.dueDate || defaultMonthDate(month, 25);
   const graceDateInput = sp.graceDate || defaultMonthDate(month, 30);
-  const feeName = (sp.feeName || '三星樂智據點費用').trim();
-  const message = (sp.message || YUANTA_DEFAULT_MESSAGE).trim();
+  const feeName = (sp.feeName || getDefaultFeeName(siteName)).trim();
+  const message = (sp.message || getDefaultMessage(siteName)).trim();
   const bankNote = (sp.bankNote || YUANTA_DEFAULT_NOTE).trim();
   const bankDueDate = dateToBankText(dueDateInput);
   const bankGraceDate = dateToBankText(graceDateInput);
   const { start, end } = getMonthRange(month);
 
-  const [records, elders, driverTrips] = await Promise.all([
+  const [currentUser, records, elders, driverTrips, monthlyLock] = await Promise.all([
+    requireUser(),
     prisma.financeRecord.findMany({
       where: { siteId, date: { gte: start, lt: end } },
       orderBy: { date: 'desc' },
@@ -261,6 +333,7 @@ export default async function FeesPage({
       },
       select: { elderId: true, direction: true, notes: true },
     }),
+    getActiveMonthlyLock(siteId, month),
   ]);
 
   const income = records
@@ -269,6 +342,8 @@ export default async function FeesPage({
   const expense = records
     .filter((r) => r.type === 'expense')
     .reduce((s, r) => s + Number(r.amount), 0);
+  const incomeRecords = records.filter((r) => r.type === 'income');
+  const expenseRecords = records.filter((r) => r.type === 'expense');
 
   // group by category
   const incomeByCat: Record<string, number> = {};
@@ -278,7 +353,59 @@ export default async function FeesPage({
     target[r.category] = (target[r.category] || 0) + Number(r.amount);
   }
   const bd03TripCounts = countBd03Trips(driverTrips);
-  const yuanta = buildYuantaChargeRows({ records, elders, message, note: bankNote });
+  const bd03Rows = elders
+    .map((elder) => {
+      const tripCount = bd03TripCounts.get(elder.id) ?? 0;
+      const quota = elder.bd03Quota === null ? null : Number(elder.bd03Quota);
+      const used = calculateBd03QuotaUsage(quota, tripCount, BD03_TRANSPORT_UNIT_FEE);
+      const remaining = calculateBd03RemainingQuota(quota, tripCount, BD03_TRANSPORT_UNIT_FEE);
+      const isOverQuota = isBd03OverQuota(quota, tripCount, BD03_TRANSPORT_UNIT_FEE);
+      const fullFareTrips = calculateBd03FullFareTripCount(
+        quota,
+        tripCount,
+        BD03_TRANSPORT_UNIT_FEE
+      );
+      const fullFareAmount = calculateBd03FullFareAmount(
+        quota,
+        tripCount,
+        BD03_TRANSPORT_UNIT_FEE
+      );
+      const copay = calculateTransportChargeTotal(
+        elder.welfareStatus,
+        quota,
+        tripCount,
+        0,
+        BD03_TRANSPORT_UNIT_FEE
+      );
+      return { elder, tripCount, used, quota, remaining, copay, isOverQuota, fullFareTrips, fullFareAmount };
+    })
+    .filter((row) => row.tripCount > 0 || row.quota !== null);
+  const bd03TransportFeesByElderId = new Map(
+    bd03Rows
+      .filter((row) => row.tripCount > 0 && row.copay > 0)
+      .map((row) => [row.elder.id, row.copay] as const)
+  );
+  const lunchReconciliationRows = buildLunchReconciliation(
+    records.map((record) => ({
+      id: record.id,
+      type: record.type,
+      category: record.category,
+      amount: record.amount,
+      date: record.date,
+      description: record.description,
+    })),
+    siteId
+  );
+  const lunchWarningCount = lunchReconciliationRows.filter(
+    (row) => row.status === 'mismatch' || row.status === 'missingPettyCash'
+  ).length;
+  const yuanta = buildYuantaChargeRows({
+    records,
+    elders,
+    message,
+    note: bankNote,
+    transportFeesByElderId: bd03TransportFeesByElderId,
+  });
   const yuantaErrors = yuanta.rows.flatMap((row) => row.errors);
   const yuantaSheet = buildYuantaSheet({
     feeName,
@@ -290,98 +417,99 @@ export default async function FeesPage({
     rows: yuanta.rows,
   });
   const yuantaCanDownload = yuanta.rows.length > 0 && yuantaErrors.length === 0 && yuanta.unassignedRecords.length === 0;
-  const bd03Rows = elders
-    .map((elder) => {
-      const tripCount = bd03TripCounts.get(elder.id) ?? 0;
-      const used = calculateBd03Usage(tripCount, BD03_TRANSPORT_UNIT_FEE);
-      const quota = elder.bd03Quota === null ? null : Number(elder.bd03Quota);
-      const remaining = quota === null ? null : quota - used;
-      const copay = tripCount * calculateTransportCopay(elder.welfareStatus, BD03_TRANSPORT_UNIT_FEE);
-      return { elder, tripCount, used, quota, remaining, copay };
-    })
-    .filter((row) => row.tripCount > 0 || row.quota !== null);
 
   async function addIncomeAction(formData: FormData) {
     'use server';
     await createFinance(siteId, formData);
   }
 
+  async function lockAction(formData: FormData) {
+    'use server';
+    await lockMonthlyData(siteId, formData);
+  }
+
+  async function unlockAction(formData: FormData) {
+    'use server';
+    await unlockMonthlyData(siteId, formData);
+  }
+
+  async function requestChangeAction(formData: FormData) {
+    'use server';
+    await requestMonthlyLockedChange(siteId, formData);
+  }
+
+  const canManageLock = canManageMonthlyLocks(currentUser.role);
+
   return (
     <div className="max-w-5xl mx-auto p-4">
       <Link
         href={`/${siteId}`}
-        className="mb-4 inline-flex items-center gap-1 text-sm text-gray-700 hover:text-gray-900 focus-visible:ring-2 focus-visible:ring-sky-500/30"
+        className="mb-4 inline-flex min-h-11 items-center gap-2 rounded-xl px-2 text-base font-medium text-gray-700 hover:text-gray-900 focus-visible:ring-2 focus-visible:ring-sky-500/30"
       >
         <ArrowLeft className="w-4 h-4" />
         返回
       </Link>
 
-      <h1 className="text-xl font-bold text-gray-800 mb-4 flex items-center gap-2">
+      <h1 className="mb-4 flex items-center gap-2 text-2xl font-bold text-gray-800">
         <FileBarChart className="w-5 h-5 text-indigo-600" />
         月結報表
       </h1>
 
-      <form className="mb-3 grid gap-2 rounded-xl bg-white p-4 shadow-sm md:grid-cols-3">
+      <form className="mb-4 grid gap-3 rounded-2xl bg-white p-5 shadow-sm md:grid-cols-3">
         <input
           type="month"
           name="month"
           aria-label="查詢月份"
           defaultValue={month}
-          className="px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white"
+          className="min-h-11 rounded-xl border border-gray-300 bg-white px-3 py-2 text-base"
         />
         <input
           type="date"
           name="dueDate"
           aria-label="超商繳款期限"
           defaultValue={dueDateInput}
-          className="px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white"
+          className="min-h-11 rounded-xl border border-gray-300 bg-white px-3 py-2 text-base"
         />
         <input
           type="date"
           name="graceDate"
           aria-label="超商寬限期限"
           defaultValue={graceDateInput}
-          className="px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white"
+          className="min-h-11 rounded-xl border border-gray-300 bg-white px-3 py-2 text-base"
         />
         <input
           name="feeName"
           aria-label="費用名稱"
           defaultValue={feeName}
-          className="px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white"
+          className="min-h-11 rounded-xl border border-gray-300 bg-white px-3 py-2 text-base"
         />
         <input
           name="message"
           aria-label="通訊欄"
           defaultValue={message}
-          className="px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white"
+          className="min-h-11 rounded-xl border border-gray-300 bg-white px-3 py-2 text-base"
         />
         <input
           name="bankNote"
           aria-label="備註"
           defaultValue={bankNote}
-          className="px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white"
+          className="min-h-11 rounded-xl border border-gray-300 bg-white px-3 py-2 text-base"
         />
         <button
           type="submit"
-          className="rounded-lg border bg-white px-4 py-2 text-sm hover:bg-gray-50 focus-visible:ring-2 focus-visible:ring-sky-500/30 md:col-span-3"
+          className="min-h-11 rounded-xl border bg-white px-4 py-2 text-base font-semibold hover:bg-gray-50 focus-visible:ring-2 focus-visible:ring-sky-500/30 md:col-span-3"
         >
           查詢 / 更新元大確認表
         </button>
       </form>
 
-      <div className="grid grid-cols-3 gap-3 mb-4">
+      <div className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <FinanceSummaryCard title="收入" total={income} records={incomeRecords} color="emerald" mode="income" />
+        <FinanceSummaryCard title="支出" total={expense} records={expenseRecords} color="rose" mode="expense" />
         <div className="bg-white rounded-xl shadow-sm p-4">
-          <div className="text-xs text-gray-500">收入</div>
-          <div className="text-lg font-bold text-emerald-700">${income.toLocaleString()}</div>
-        </div>
-        <div className="bg-white rounded-xl shadow-sm p-4">
-          <div className="text-xs text-gray-500">支出</div>
-          <div className="text-lg font-bold text-rose-600">${expense.toLocaleString()}</div>
-        </div>
-        <div className="bg-white rounded-xl shadow-sm p-4">
-          <div className="text-xs text-gray-500">結餘</div>
+          <div className="text-base text-gray-500">結餘</div>
           <div
-            className={`text-lg font-bold ${
+            className={`text-2xl font-bold ${
               income - expense >= 0 ? 'text-sky-600' : 'text-red-600'
             }`}
           >
@@ -390,8 +518,17 @@ export default async function FeesPage({
         </div>
       </div>
 
-      <form action={addIncomeAction} className="bg-white rounded-xl shadow-sm p-4 mb-4 space-y-3">
-        <h2 className="text-sm font-semibold text-gray-700">新增收入</h2>
+      <MonthlyLockPanel
+        month={month}
+        monthlyLock={monthlyLock}
+        canManageLock={canManageLock}
+        lockAction={lockAction}
+        unlockAction={unlockAction}
+        requestChangeAction={requestChangeAction}
+      />
+
+      <form action={addIncomeAction} className="mb-4 space-y-3 rounded-2xl bg-white p-5 shadow-sm">
+        <h2 className="text-lg font-semibold text-gray-800">新增收入</h2>
         <input type="hidden" name="type" value="income" />
         <div className="grid grid-cols-2 gap-3">
           <select
@@ -399,7 +536,7 @@ export default async function FeesPage({
             aria-label="收入分類"
             required
             defaultValue=""
-            className="bg-white px-3 py-2 border border-gray-300 rounded-lg text-sm"
+            className="min-h-11 rounded-xl border border-gray-300 bg-white px-3 py-2 text-base"
           >
             <option value="" disabled>
               分類…
@@ -416,7 +553,7 @@ export default async function FeesPage({
             aria-label="收入金額"
             placeholder="金額…"
             required
-            className="px-3 py-2 border border-gray-300 rounded-lg text-sm"
+            className="min-h-11 rounded-xl border border-gray-300 px-3 py-2 text-base"
           />
         </div>
         <input
@@ -425,23 +562,23 @@ export default async function FeesPage({
           aria-label="收入日期"
           required
           defaultValue={`${month}-01`}
-          className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+          className="min-h-11 w-full rounded-xl border border-gray-300 px-3 py-2 text-base"
         />
         <input
           name="description"
           aria-label="收入備註"
           placeholder="備註（選填）…"
-          className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+          className="min-h-11 w-full rounded-xl border border-gray-300 px-3 py-2 text-base"
         />
         <button
           type="submit"
-          className="w-full rounded-lg bg-emerald-600 py-2 text-sm font-medium text-white hover:bg-emerald-700 focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+          className="min-h-12 w-full rounded-xl bg-emerald-600 py-3 text-base font-semibold text-white hover:bg-emerald-700 focus-visible:ring-2 focus-visible:ring-emerald-500/40"
         >
           新增收入
         </button>
       </form>
 
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
         <CategoryTable title="收入明細" items={incomeByCat} color="emerald" />
         <CategoryTable title="支出明細" items={expenseByCat} color="rose" />
       </div>
@@ -449,9 +586,62 @@ export default async function FeesPage({
       <div className="mt-4 rounded-xl bg-white p-4 shadow-sm">
         <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h2 className="text-sm font-semibold text-gray-700">元大銀行每月上傳資料確認</h2>
-            <p className="mt-1 text-xs text-gray-500">
-              依元大範本固定輸出：交通費在前、餐費在後，自費活動費放入項目3；有紅字錯誤時請先回長者名單補齊資料。
+            <h2 className="text-lg font-semibold text-gray-800">餐點來源鉤稽</h2>
+            <p className="mt-1 text-base text-gray-600">
+              依快速登記的長者餐／外傭餐來源份數，對照支出端「便當餐費」備註份數；若不同店家或不同單價，請拆成不同筆支出。據點自購不要求便當店支出，改提醒核對零用金、材料或雜支。
+            </p>
+          </div>
+          <span
+            className={`rounded-full px-3 py-1 text-sm font-semibold ${
+              lunchWarningCount > 0 ? 'bg-red-50 text-red-700' : 'bg-emerald-50 text-emerald-700'
+            }`}
+          >
+            {lunchWarningCount > 0 ? `${lunchWarningCount} 筆需核對` : '份數正常'}
+          </span>
+        </div>
+        {lunchReconciliationRows.length === 0 ? (
+          <p className="text-base text-gray-500">
+            本月尚無快速登記餐點來源資料。請先在快速登記勾選用餐並選擇
+            {mealSourceLabels.vendorA}、{mealSourceLabels.vendorB}或據點自購。
+          </p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[820px] text-left text-base">
+              <thead className="text-sm text-gray-600">
+                <tr className="border-b border-gray-100">
+                  <th className="py-2">日期</th>
+                  <th>來源</th>
+                  <th className="text-right">快速登記份數</th>
+                  <th className="text-right">支出份數</th>
+                  <th className="text-right">支出金額</th>
+                  <th>鉤稽結果</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {lunchReconciliationRows.map((row) => (
+                  <tr key={`${row.date}-${row.source}`} className="align-top">
+                    <td className="py-2 font-medium text-gray-800">{row.date}</td>
+                    <td className="text-gray-700">{row.sourceLabel}</td>
+                    <td className="text-right text-gray-700">{row.quickCount}</td>
+                    <td className="text-right text-gray-700">{row.source === 'selfPurchase' ? '—' : row.expenseCount}</td>
+                    <td className="text-right text-gray-700">{row.expenseAmount > 0 ? `$${row.expenseAmount.toLocaleString()}` : '—'}</td>
+                    <td className={row.status === 'mismatch' || row.status === 'missingPettyCash' ? 'text-red-600' : 'text-emerald-700'}>
+                      {row.message}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      <div className="mt-4 rounded-xl bg-white p-4 shadow-sm">
+        <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-semibold text-gray-800">元大銀行每月上傳資料確認</h2>
+            <p className="mt-1 text-base text-gray-600">
+              依元大範本固定輸出：交通費、餐費、外傭車資、外傭餐費、課程活動費（自費）；其中交通費會直接套用下方 BD03 額度使用摘要的交通自付金額。有紅字錯誤時請先回長者名單補齊資料。
             </p>
           </div>
           <ExcelDownloadButton
@@ -460,25 +650,31 @@ export default async function FeesPage({
             disabled={!yuantaCanDownload}
             disabledReason="請先修正元大確認表錯誤"
             buttonText="下載元大上傳檔"
+            audit={{
+              siteId,
+              targetType: 'finance.yuanta_upload_excel',
+              targetId: period,
+              metadata: { period, rowCount: yuanta.rows.length },
+            }}
           />
         </div>
-        <div className="mb-3 grid gap-3 text-sm md:grid-cols-4">
+        <div className="mb-3 grid gap-3 text-base md:grid-cols-4">
           <SummaryPill label="期別" value={period} />
           <SummaryPill label="繳款期限" value={bankDueDate} />
           <SummaryPill label="筆數" value={`${yuanta.rows.length} 筆`} />
           <SummaryPill label="總金額" value={`$${yuanta.rows.reduce((sum, row) => sum + row.total, 0).toLocaleString()}`} />
         </div>
         {yuanta.unassignedRecords.length > 0 && (
-          <div className="mb-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
+          <div className="mb-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-base text-amber-800">
             有 {yuanta.unassignedRecords.length} 筆收費缺少長者標記，未放入元大上傳檔。請確認是否為手動收入或需重新從快速登記產生。
           </div>
         )}
         {yuanta.rows.length === 0 ? (
-          <p className="text-xs text-gray-500">本月尚無可上傳元大的長者餐費、交通費或自費活動費。</p>
+          <p className="text-base text-gray-500">本月尚無可上傳元大的長者餐費、交通費、外傭車資、外傭餐費或課程活動費（自費）。</p>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[1100px] text-left text-sm">
-              <thead className="text-xs text-gray-500">
+            <table className="w-full min-w-[1100px] text-left text-base">
+              <thead className="text-sm text-gray-600">
                 <tr className="border-b border-gray-100">
                   <th className="py-2">狀態</th>
                   <th>識別碼</th>
@@ -486,7 +682,9 @@ export default async function FeesPage({
                   <th>地址</th>
                   <th className="text-right">交通費</th>
                   <th className="text-right">餐費</th>
-                  <th className="text-right">項目3 自費</th>
+                  <th className="text-right">外傭車資</th>
+                  <th className="text-right">外傭餐費</th>
+                  <th className="text-right">課程活動費（自費）</th>
                   <th className="text-right">總金額</th>
                   <th>檢核結果</th>
                 </tr>
@@ -496,16 +694,18 @@ export default async function FeesPage({
                   <tr key={row.elderId} className="align-top">
                     <td className="py-2">
                       {row.errors.length === 0 ? (
-                        <span className="rounded-full bg-emerald-50 px-2 py-1 text-xs font-medium text-emerald-700">可上傳</span>
+                        <span className="rounded-full bg-emerald-50 px-3 py-1 text-sm font-semibold text-emerald-700">可上傳</span>
                       ) : (
-                        <span className="rounded-full bg-red-50 px-2 py-1 text-xs font-medium text-red-700">需修正</span>
+                        <span className="rounded-full bg-red-50 px-3 py-1 text-sm font-semibold text-red-700">需修正</span>
                       )}
                     </td>
-                    <td className="font-mono text-xs text-gray-700">{row.code || '—'}</td>
+                    <td className="font-mono text-sm text-gray-700">{row.code || '—'}</td>
                     <td className="font-medium text-gray-800">{row.name}</td>
                     <td className="max-w-[280px] text-gray-600">{row.address || '—'}</td>
                     <td className="text-right text-gray-700">${row.transportFee.toLocaleString()}</td>
                     <td className="text-right text-gray-700">${row.mealFee.toLocaleString()}</td>
+                    <td className="text-right text-gray-700">${row.caregiverTransportFee.toLocaleString()}</td>
+                    <td className="text-right text-gray-700">${row.caregiverMealFee.toLocaleString()}</td>
                     <td className="text-right text-gray-700">${row.selfFundedFee.toLocaleString()}</td>
                     <td className="text-right font-semibold text-gray-900">${row.total.toLocaleString()}</td>
                     <td className={row.errors.length > 0 ? 'text-red-600' : 'text-emerald-700'}>
@@ -520,13 +720,13 @@ export default async function FeesPage({
       </div>
 
       <div className="mt-4 rounded-xl bg-white p-4 shadow-sm">
-        <h2 className="mb-3 text-sm font-semibold text-gray-700">BD03 額度使用摘要</h2>
+        <h2 className="mb-3 text-lg font-semibold text-gray-800">BD03 額度使用摘要</h2>
         {bd03Rows.length === 0 ? (
-          <p className="text-xs text-gray-500">本月尚無 BD03 搭車紀錄。</p>
+          <p className="text-base text-gray-500">本月尚無 BD03 搭車紀錄。</p>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[760px] text-left text-sm">
-              <thead className="text-xs text-gray-500">
+            <table className="w-full min-w-[960px] text-left text-base">
+              <thead className="text-sm text-gray-600">
                 <tr className="border-b border-gray-100">
                   <th className="py-2">長者</th>
                   <th>身份別</th>
@@ -534,6 +734,8 @@ export default async function FeesPage({
                   <th className="text-right">趟次</th>
                   <th className="text-right">已扣</th>
                   <th className="text-right">剩餘</th>
+                  <th className="text-right">額度後自費趟數</th>
+                  <th className="text-right">額度後自費金額</th>
                   <th className="text-right">交通自付</th>
                 </tr>
               </thead>
@@ -549,10 +751,16 @@ export default async function FeesPage({
                     <td className="text-right text-gray-600">{formatCurrency(row.used)}</td>
                     <td
                       className={`text-right font-medium ${
-                        row.remaining !== null && row.remaining < 0 ? 'text-red-600' : 'text-emerald-700'
+                        row.isOverQuota ? 'text-red-600' : 'text-emerald-700'
                       }`}
                     >
                       {row.remaining === null ? '—' : formatCurrency(row.remaining)}
+                    </td>
+                    <td className={row.fullFareTrips > 0 ? 'text-right font-semibold text-red-600' : 'text-right text-gray-500'}>
+                      {row.fullFareTrips}
+                    </td>
+                    <td className={row.fullFareAmount > 0 ? 'text-right font-semibold text-red-600' : 'text-right text-gray-500'}>
+                      {formatCurrency(row.fullFareAmount)}
                     </td>
                     <td className="text-right text-indigo-700">{formatCurrency(row.copay)}</td>
                   </tr>
@@ -585,6 +793,117 @@ function countBd03Trips(
   return tripCounts;
 }
 
+function MonthlyLockPanel({
+  month,
+  monthlyLock,
+  canManageLock,
+  lockAction,
+  unlockAction,
+  requestChangeAction,
+}: {
+  month: string;
+  monthlyLock: Awaited<ReturnType<typeof getActiveMonthlyLock>>;
+  canManageLock: boolean;
+  lockAction: (formData: FormData) => Promise<void>;
+  unlockAction: (formData: FormData) => Promise<void>;
+  requestChangeAction: (formData: FormData) => Promise<void>;
+}) {
+  return (
+    <section className="mb-4 rounded-2xl border border-indigo-100 bg-white p-4 shadow-sm">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <div className="inline-flex items-center gap-2 rounded-full bg-indigo-50 px-3 py-1 text-base font-semibold text-indigo-700">
+            {monthlyLock ? <Lock className="h-4 w-4" /> : <Unlock className="h-4 w-4" />}
+            {monthlyLock ? `${month} 已月結鎖定` : `${month} 尚未鎖定`}
+          </div>
+          <h2 className="mt-3 text-xl font-bold text-gray-900">月結鎖定與修改審核</h2>
+          <p className="mt-1 text-base text-gray-600">
+            鎖定後，該月份的活動紀錄、快速登錄、收支費用與司機趟次不可直接新增、修改或刪除；如需異動，請送出修改申請。
+          </p>
+          {monthlyLock ? (
+            <div className="mt-3 rounded-xl bg-indigo-50 px-4 py-3 text-base text-indigo-900">
+              <div>鎖定人：{monthlyLock.lockedBy || '未記錄'}</div>
+              <div>鎖定時間：{monthlyLock.createdAt.toISOString().slice(0, 10)}</div>
+              <div>鎖定範圍：{monthlyLock.scopes.map(formatMonthlyLockScopeLabel).join('、')}</div>
+              {monthlyLock.note ? <div>備註：{monthlyLock.note}</div> : null}
+            </div>
+          ) : null}
+        </div>
+
+        {canManageLock ? (
+          monthlyLock ? (
+            <form action={unlockAction} className="min-w-[220px] space-y-2">
+              <input type="hidden" name="month" value={month} />
+              <input
+                name="reason"
+                placeholder="解除原因"
+                className="w-full rounded-xl border border-gray-300 px-3 py-3 text-base"
+              />
+              <button
+                type="submit"
+                className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-2 text-base font-semibold text-red-700 hover:bg-red-100"
+              >
+                <Unlock className="h-4 w-4" />
+                管理員解除鎖定
+              </button>
+            </form>
+          ) : (
+            <form action={lockAction} className="min-w-[220px] space-y-2">
+              <input type="hidden" name="month" value={month} />
+              <div className="grid gap-2 text-base text-gray-700">
+                {MONTHLY_LOCK_SCOPES.map((scope) => (
+                  <label key={scope} className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-gray-200 px-3 py-2">
+                    <input type="checkbox" name="scopes" value={scope} defaultChecked />
+                    {formatMonthlyLockScopeLabel(scope)}
+                  </label>
+                ))}
+              </div>
+              <input
+                name="note"
+                placeholder="鎖定備註，例如：月報已送出"
+                className="w-full rounded-xl border border-gray-300 px-3 py-3 text-base"
+              />
+              <button
+                type="submit"
+                className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-base font-semibold text-white hover:bg-indigo-700"
+              >
+                <Lock className="h-4 w-4" />
+                鎖定本月資料
+              </button>
+            </form>
+          )
+        ) : null}
+      </div>
+
+      {monthlyLock ? (
+        <form action={requestChangeAction} className="mt-4 grid gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3 md:grid-cols-[160px_1fr_auto]">
+          <input type="hidden" name="month" value={month} />
+          <select name="scope" defaultValue="finance" className="rounded-xl border border-amber-200 bg-white px-3 py-3 text-base">
+            {monthlyLock.scopes.map((scope) => (
+              <option key={scope} value={scope}>
+                {formatMonthlyLockScopeLabel(scope)}
+              </option>
+            ))}
+          </select>
+          <input
+            name="reason"
+            required
+            placeholder="說明需要修改的資料與原因，例如：4/12 餐費誤登，需要修正金額"
+            className="rounded-xl border border-amber-200 bg-white px-3 py-3 text-base"
+          />
+          <button
+            type="submit"
+            className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-amber-600 px-4 py-2 text-base font-semibold text-white hover:bg-amber-700"
+          >
+            <Send className="h-4 w-4" />
+            送出修改申請
+          </button>
+        </form>
+      ) : null}
+    </section>
+  );
+}
+
 function CategoryTable({
   title,
   items,
@@ -597,13 +916,13 @@ function CategoryTable({
   const entries = Object.entries(items).sort((a, b) => b[1] - a[1]);
   return (
     <div className="bg-white rounded-xl shadow-sm p-4">
-      <h3 className="text-sm font-semibold text-gray-700 mb-2">{title}</h3>
+      <h3 className="mb-2 text-lg font-semibold text-gray-800">{title}</h3>
       {entries.length === 0 ? (
-        <p className="text-xs text-gray-500">—</p>
+        <p className="text-base text-gray-500">—</p>
       ) : (
         <ul className="space-y-1">
           {entries.map(([cat, sum]) => (
-            <li key={cat} className="flex justify-between text-sm">
+            <li key={cat} className="flex justify-between gap-3 text-base">
               <span className="text-gray-600">{cat}</span>
               <span className={color === 'emerald' ? 'text-emerald-700' : 'text-rose-600'}>
                 ${sum.toLocaleString()}
@@ -616,11 +935,204 @@ function CategoryTable({
   );
 }
 
+function FinanceSummaryCard({
+  title,
+  total,
+  records,
+  color,
+  mode,
+}: {
+  title: string;
+  total: number;
+  records: FinanceSummaryRecord[];
+  color: 'emerald' | 'rose';
+  mode: 'income' | 'expense';
+}) {
+  const amountClass = color === 'emerald' ? 'text-emerald-700' : 'text-rose-600';
+  const detailBorderClass =
+    color === 'emerald' ? 'border-emerald-100 bg-emerald-50/40' : 'border-rose-100 bg-rose-50/40';
+  const dateGroups = Array.from(
+    records.reduce(
+      (groups, record) => {
+        const dateLabel = formatDate(record.date);
+        const current = groups.get(dateLabel) ?? {
+          dateLabel,
+          total: 0,
+          records: [] as FinanceSummaryRecord[],
+        };
+        current.total += Number(record.amount);
+        current.records.push(record);
+        groups.set(dateLabel, current);
+        return groups;
+      },
+      new Map<string, { dateLabel: string; total: number; records: FinanceSummaryRecord[] }>()
+    ).values()
+  ).sort((a, b) => b.dateLabel.localeCompare(a.dateLabel));
+
+  const groupedByDate = dateGroups.map((group) => ({
+    ...group,
+    categories: Array.from(
+      group.records.reduce(
+        (categoryMap, record) => {
+          const category = getFinanceDisplayCategory(record, mode);
+          const current = categoryMap.get(category) ?? {
+            category,
+            total: 0,
+            records: [] as FinanceSummaryRecord[],
+          };
+          current.total += Number(record.amount);
+          current.records.push(record);
+          categoryMap.set(category, current);
+          return categoryMap;
+        },
+        new Map<string, { category: string; total: number; records: FinanceSummaryRecord[] }>()
+      ).values()
+    ).sort(
+      (a, b) =>
+        getFinanceCategoryOrder(a.category, mode) - getFinanceCategoryOrder(b.category, mode) ||
+        b.total - a.total
+    ),
+  }));
+
+  for (const dateGroup of groupedByDate) {
+    for (const categoryGroup of dateGroup.categories) {
+      categoryGroup.records.sort((a, b) => {
+        const descriptionA = formatFinanceRecordDescription(a.description);
+        const descriptionB = formatFinanceRecordDescription(b.description);
+        return descriptionA.localeCompare(descriptionB, 'zh-Hant');
+      });
+    }
+  }
+
+  return (
+    <details className="group overflow-hidden rounded-xl bg-white shadow-sm">
+      <summary className="cursor-pointer list-none p-4 hover:bg-gray-50">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <div className="text-base text-gray-500">{title}</div>
+            <div className={`text-2xl font-bold ${amountClass}`}>${total.toLocaleString()}</div>
+            <div className="mt-1 text-xs font-medium text-gray-400">
+              點一下查看 {groupedByDate.length} 天／{records.length} 筆明細
+            </div>
+          </div>
+          <ChevronDown className="mt-1 h-5 w-5 shrink-0 text-gray-400 transition-transform group-open:rotate-180" />
+        </div>
+      </summary>
+      <div className={`border-t p-3 ${detailBorderClass}`}>
+        {records.length === 0 ? (
+          <p className="text-sm text-gray-500">本月沒有明細。</p>
+        ) : (
+          <div className="space-y-2">
+            {groupedByDate.map((dateGroup) => (
+              <details
+                key={dateGroup.dateLabel}
+                className="group/date overflow-hidden rounded-lg border border-white/80 bg-white"
+              >
+                <summary className="cursor-pointer list-none px-3 py-2 hover:bg-gray-50">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 text-sm">
+                        <ChevronDown className="h-4 w-4 shrink-0 text-gray-400 transition-transform group-open/date:rotate-180" />
+                        <span className="font-medium text-gray-800">{formatMonthDay(dateGroup.dateLabel)}</span>
+                      </div>
+                      <div className="mt-1 pl-6 text-xs text-gray-400">
+                        {dateGroup.categories.length} 類明細
+                      </div>
+                    </div>
+                    <span className={`text-sm font-semibold ${amountClass}`}>
+                      ${dateGroup.total.toLocaleString()}
+                    </span>
+                  </div>
+                </summary>
+                <div className="space-y-2 border-t border-gray-100 bg-gray-50/60 p-2">
+                  {dateGroup.categories.map((categoryGroup) => (
+                    <details
+                      key={`${dateGroup.dateLabel}-${categoryGroup.category}`}
+                      className="group/category overflow-hidden rounded-lg border border-white/80 bg-white"
+                    >
+                      <summary className="cursor-pointer list-none px-3 py-2 hover:bg-gray-50">
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 text-sm">
+                              <ChevronDown className="h-4 w-4 shrink-0 text-gray-400 transition-transform group-open/category:rotate-180" />
+                              <span className="font-medium text-gray-800">{categoryGroup.category}</span>
+                            </div>
+                            <div className="mt-1 pl-6 text-xs text-gray-400">
+                              {categoryGroup.records.length} 筆明細
+                            </div>
+                          </div>
+                          <span className={`text-sm font-semibold ${amountClass}`}>
+                            ${categoryGroup.total.toLocaleString()}
+                          </span>
+                        </div>
+                      </summary>
+                      <div className="space-y-2 border-t border-gray-100 bg-gray-50/60 p-2">
+                        {categoryGroup.records.map((record) => (
+                          <div key={record.id} className="rounded-lg border border-white/80 bg-white px-3 py-2">
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="min-w-0">
+                                <div className="text-xs text-gray-600">
+                                  {formatFinanceRecordDescription(record.description)}
+                                </div>
+                                <div className="mt-1 text-xs text-gray-400">
+                                  來源：{record.createdBy || '未記錄'}
+                                </div>
+                              </div>
+                              <span className={`text-sm font-semibold ${amountClass}`}>
+                                ${Number(record.amount).toLocaleString()}
+                              </span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </details>
+                  ))}
+                </div>
+              </details>
+            ))}
+          </div>
+        )}
+      </div>
+    </details>
+  );
+}
+
+function getFinanceDisplayCategory(record: FinanceSummaryRecord, mode: 'income' | 'expense') {
+  if (mode === 'income') {
+    if (record.category === '餐費收入' || record.category === '外傭餐費收入') return '餐費';
+    if (record.category === '交通自付額' || record.category === '外傭交通費') return '交通費';
+    if (record.category === '自費活動費') return '自費參與';
+  }
+  return record.category;
+}
+
+function getFinanceCategoryOrder(category: string, mode: 'income' | 'expense') {
+  if (mode === 'income') {
+    const orderMap: Record<string, number> = {
+      餐費: 1,
+      交通費: 2,
+      自費參與: 3,
+    };
+    return orderMap[category] ?? 99;
+  }
+  return 99;
+}
+
+function formatMonthDay(dateLabel: string) {
+  return dateLabel.slice(5).replace('-', '/');
+}
+
+function formatFinanceRecordDescription(description: string | null) {
+  const cleaned = stripQuickSystemMarkers(description);
+  if (!cleaned) return '—';
+  return cleaned.replace(/^\d{4}-\d{2}-\d{2}\s*/, '');
+}
+
 function SummaryPill({ label, value }: { label: string; value: string }) {
   return (
     <div className="rounded-lg bg-gray-50 px-3 py-2">
-      <div className="text-xs text-gray-500">{label}</div>
-      <div className="font-semibold text-gray-800">{value}</div>
+      <div className="text-sm text-gray-500">{label}</div>
+      <div className="text-base font-semibold text-gray-800">{value}</div>
     </div>
   );
 }

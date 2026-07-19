@@ -14,6 +14,7 @@ import {
   sendDriverWeeklyStatement,
   toggleDriverAutoSend,
 } from './actions';
+import { DriverLineTestButton } from './DriverLineTestButton';
 
 function statusTone(status: string) {
   switch (status) {
@@ -126,6 +127,11 @@ export default async function DriverReportPage({
           司機週薪 LINE 已送出。
         </div>
       ) : null}
+      {sp.line === 'test-sent' ? (
+        <div className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-700">
+          司機 LINE 測試訊息已送出，請司機確認是否收到。
+        </div>
+      ) : null}
       {sp.line === 'failed' ? (
         <div className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-700">
           {sp.reason === 'missing-token'
@@ -181,16 +187,19 @@ export default async function DriverReportPage({
                       <div className="text-xs text-gray-500 font-mono">{recipient.lineUserId}</div>
                       {recipient.notes ? <div className="text-xs text-gray-500 mt-1">{recipient.notes}</div> : null}
                     </div>
-                    <form
-                      action={async () => {
-                        'use server';
-                        await deleteDriverLineRecipient(siteId, recipient.id);
-                      }}
-                    >
-                      <button className="rounded p-1 text-red-500 hover:bg-red-50">
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </form>
+                    <div className="flex items-center gap-2">
+                      <DriverLineTestButton siteId={siteId} recipientId={recipient.id} />
+                      <form
+                        action={async () => {
+                          'use server';
+                          await deleteDriverLineRecipient(siteId, recipient.id);
+                        }}
+                      >
+                        <button aria-label={`停用 ${recipient.displayName || recipient.lineUserId} 的司機 LINE 綁定`} className="rounded p-1 text-red-500 hover:bg-red-50">
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </form>
+                    </div>
                   </div>
                 ))
               )}

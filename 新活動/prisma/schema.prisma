@@ -4,7 +4,8 @@
 // ============================================================
 
 generator client {
-  provider = "prisma-client-js"
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "linux-arm64-openssl-3.0.x"]
 }
 
 datasource db {
@@ -28,22 +29,25 @@ model Site {
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
 
-  users          User[]
-  elders         Elder[]
-  activities     Activity[]
-  healthRecords  HealthRecord[]
-  financeRecords FinanceRecord[]
-  meetings       Meeting[]
-  schedules      Schedule[]
-  topics         Topic[]
-  trackingItems  TrackingItem[]
-  driverTrips    DriverTrip[]
-  driverLineRecipients DriverLineRecipient[]
+  users                  User[]
+  auditLogs              AuditLog[]
+  elders                 Elder[]
+  activities             Activity[]
+  healthRecords          HealthRecord[]
+  financeRecords         FinanceRecord[]
+  financeSnapshots       FinanceMonthSnapshot[]
+  meetings               Meeting[]
+  schedules              Schedule[]
+  topics                 Topic[]
+  trackingItems          TrackingItem[]
+  driverTrips            DriverTrip[]
+  driverLineRecipients   DriverLineRecipient[]
   driverWeeklyStatements DriverWeeklyStatement[]
-  lineBindings   LineBinding[]
-  npiqAssessments ElderNpiqAssessment[]
-  diagnosisCertificates ElderDiagnosisCertificate[]
-  notices        SiteNotice[]
+  lineBindings           LineBinding[]
+  lineReceiptDrafts      LineReceiptDraft[]
+  npiqAssessments        ElderNpiqAssessment[]
+  diagnosisCertificates  ElderDiagnosisCertificate[]
+  notices                SiteNotice[]
 
   @@map("sites")
 }
@@ -62,13 +66,68 @@ model User {
   siteId       String   @map("site_id")
   passwordHash String   @map("password_hash")
   isActive     Boolean  @default(true) @map("is_active")
+  failedLoginCount Int   @default(0) @map("failed_login_count")
+  lockedUntil  DateTime? @map("locked_until")
+  twoFactorEnabled Boolean @default(false) @map("two_factor_enabled")
+  twoFactorSecret String? @map("two_factor_secret")
+  twoFactorConfirmedAt DateTime? @map("two_factor_confirmed_at")
+  lastLoginAt  DateTime? @map("last_login_at")
   createdAt    DateTime @default(now()) @map("created_at")
   updatedAt    DateTime @updatedAt @map("updated_at")
 
   site Site @relation(fields: [siteId], references: [id])
+  auditLogs AuditLog[]
 
   @@index([siteId])
+  @@index([lockedUntil])
   @@map("users")
+}
+
+enum AuditLogSeverity {
+  info
+  warning
+  critical
+}
+
+model AuditLog {
+  id          String   @id @default(uuid()) @db.Uuid
+  siteId      String?  @map("site_id")
+  userId      String?  @map("user_id") @db.Uuid
+  userName    String?  @map("user_name")
+  userRole    String?  @map("user_role")
+  action      String
+  targetType  String?  @map("target_type")
+  targetId    String?  @map("target_id")
+  ipAddress   String?  @map("ip_address")
+  userAgent   String?  @map("user_agent")
+  metadata    Json?
+  severity    AuditLogSeverity @default(info)
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  site Site? @relation(fields: [siteId], references: [id])
+  user User? @relation(fields: [userId], references: [id])
+
+  @@index([siteId, createdAt])
+  @@index([userId, createdAt])
+  @@index([action, createdAt])
+  @@index([targetType, targetId])
+  @@map("audit_logs")
+}
+
+model LoginAttempt {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String?
+  ipAddress   String?  @map("ip_address")
+  success     Boolean
+  failureReason String? @map("failure_reason")
+  rateLimited Boolean @default(false) @map("rate_limited")
+  locked      Boolean @default(false)
+  userAgent   String? @map("user_agent")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@index([name, createdAt])
+  @@index([ipAddress, createdAt])
+  @@map("login_attempts")
 }
 
 // ============================================================
@@ -83,6 +142,9 @@ model Elder {
   birthDate        DateTime? @map("birth_date") @db.Date
   caseNumber       String?   @map("case_number")
   intakeDate       DateTime? @map("intake_date") @db.Date
+  closureDate      DateTime? @map("closure_date") @db.Date
+  closureReason    String?   @map("closure_reason")
+  closureNotes     String?   @map("closure_notes")
   diagnosisDate    DateTime? @map("diagnosis_date") @db.Date
   bankPaymentCode  String?   @map("bank_payment_code")
   paymentAddress   String?   @map("payment_address")
@@ -99,6 +161,10 @@ model Elder {
   careVisitRecords Json?     @map("care_visit_records")
   satisfactionSurveys Json?  @map("satisfaction_surveys")
   caregiverBurdenScales Json? @map("caregiver_burden_scales")
+  cdrAssessmentRecords Json? @map("cdr_assessment_records")
+  siteAssessmentRecords Json? @map("site_assessment_records")
+  adlAssessmentRecords Json? @map("adl_assessment_records")
+  iadlAssessmentRecords Json? @map("iadl_assessment_records")
   feeOverrides     Json?     @map("fee_overrides")
   isLivingAlone    Boolean   @default(false) @map("is_living_alone")
   isSelfFunded     Boolean   @default(false) @map("is_self_funded")
@@ -323,6 +389,32 @@ model PendingFamilyRegistration {
   @@map("pending_family_registrations")
 }
 
+model LineReceiptDraft {
+  id                String       @id @default(uuid()) @db.Uuid
+  lineUserId        String       @map("line_user_id")
+  displayName       String?      @map("display_name")
+  messageType       String       @map("message_type")
+  messageId         String?      @map("message_id")
+  rawText           String?      @map("raw_text")
+  imageDataUrl      String?      @map("image_data_url")
+  suggestedType     FinanceType? @map("suggested_type")
+  suggestedSiteId   String?      @map("suggested_site_id")
+  suggestedCategory String?      @map("suggested_category")
+  suggestedAmount   Decimal?     @map("suggested_amount") @db.Decimal(10, 2)
+  status            String       @default("pending")
+  confirmedAt       DateTime?    @map("confirmed_at")
+  confirmedBy       String?      @map("confirmed_by")
+  createdAt         DateTime     @default(now()) @map("created_at")
+  updatedAt         DateTime     @updatedAt @map("updated_at")
+
+  site Site? @relation(fields: [suggestedSiteId], references: [id])
+
+  @@index([status, createdAt])
+  @@index([lineUserId, createdAt])
+  @@index([suggestedSiteId, status])
+  @@map("line_receipt_drafts")
+}
+
 // ============================================================
 // 財務管理
 // ============================================================
@@ -350,6 +442,26 @@ model FinanceRecord {
   @@index([siteId, type, date])
   @@index([siteId, date, createdBy, category])
   @@map("finance_records")
+}
+
+model FinanceMonthSnapshot {
+  id             String   @id @default(uuid()) @db.Uuid
+  siteId         String   @map("site_id")
+  month          String
+  openingBalance Decimal  @map("opening_balance") @db.Decimal(10, 2)
+  incomeTotal    Decimal  @map("income_total") @db.Decimal(10, 2)
+  expenseTotal   Decimal  @map("expense_total") @db.Decimal(10, 2)
+  closingBalance Decimal  @map("closing_balance") @db.Decimal(10, 2)
+  note           String?
+  createdBy      String?  @map("created_by")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  site Site @relation(fields: [siteId], references: [id])
+
+  @@unique([siteId, month])
+  @@index([siteId, month])
+  @@map("finance_month_snapshots")
 }
 
 model DriverTrip {
@@ -456,4 +568,22 @@ model TrackingItem {
 
   @@index([siteId, status])
   @@map("tracking_items")
+}
+
+// 照顧者負荷量表線上填寫（ZBI 22 題）
+model CaregiverBurdenSurvey {
+  id          String    @id @default(cuid())
+  siteId      String    @map("site_id")
+  elderId     String    @map("elder_id") @db.Uuid
+  elderName   String    @map("elder_name")
+  token       String    @unique @default(cuid())
+  answers     Json?     // Array of 22 integers (0–4); null = not yet submitted
+  totalScore  Int?      @map("total_score")
+  note        String?
+  createdAt   DateTime  @default(now()) @map("created_at")
+  submittedAt DateTime? @map("submitted_at")
+
+  @@index([siteId])
+  @@index([elderId])
+  @@map("caregiver_burden_surveys")
 }

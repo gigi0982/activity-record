@@ -22,7 +22,14 @@ export function ImportElderForm({
   const [previewState, runPreview] = useActionState(previewAction, initialState);
   const [commitState, runCommit] = useActionState(commitAction, initialState);
   const state = commitState.status === 'success' || commitState.status === 'error' ? commitState : previewState;
-  const payload = JSON.stringify(previewState.rows.map(({ action, warning, ...row }) => row));
+  const payload = JSON.stringify(
+    previewState.rows.map((row) => {
+      const payloadRow: Record<string, unknown> = { ...row };
+      delete payloadRow.action;
+      delete payloadRow.warning;
+      return payloadRow;
+    })
+  );
 
   return (
     <div className="space-y-4">

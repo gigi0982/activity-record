@@ -14,9 +14,63 @@ import {
   getPublicAppUrl,
 } from '@/lib/driver-weekly-line';
 import { getWeekRange } from '@/lib/utils';
+import { assertDateNotMonthlyLocked } from '@/lib/monthly-lock-server';
 
 function guard(siteId: string, user: Awaited<ReturnType<typeof requireUser>>) {
   if (!canAccessSite(user, siteId)) throw new Error('FORBIDDEN');
+}
+
+export type DriverLineTestState = {
+  status: 'idle' | 'success' | 'error';
+  message?: string;
+};
+
+type DriverLineTestResult =
+  | { ok: true; driverName: string }
+  | { ok: false; reason: 'missing-recipient' | 'missing-token' | 'send-failed' | 'unknown' };
+
+async function sendDriverLineTestMessage(siteId: string, recipientId: string): Promise<DriverLineTestResult> {
+  const recipient = await prisma.driverLineRecipient.findUnique({ where: { id: recipientId } });
+  if (!recipient || recipient.siteId !== siteId || !recipient.isActive) {
+    return { ok: false, reason: 'missing-recipient' };
+  }
+
+  const siteName = getSiteConfig(siteId)?.name ?? siteId;
+  const driverName = recipient.displayName || '司機';
+  const text = [
+    '【司機 LINE 測試訊息】',
+    `司機：${driverName}`,
+    `據點：${siteName}`,
+    '這是一則測試訊息，代表司機 LINE 通知已可正常接收。',
+  ].join('\n');
+
+  try {
+    await pushLineMessages(recipient.lineUserId, [{ type: 'text', text }], 'driver');
+  } catch (error) {
+    console.error('Driver LINE test push failed:', error);
+    if (error instanceof LineConfigurationError) {
+      return { ok: false, reason: 'missing-token' };
+    }
+    if (error instanceof LinePushError) {
+      return { ok: false, reason: 'send-failed' };
+    }
+    return { ok: false, reason: 'unknown' };
+  }
+
+  return { ok: true, driverName };
+}
+
+function getDriverLineTestErrorMessage(reason: Exclude<DriverLineTestResult, { ok: true }>['reason']) {
+  switch (reason) {
+    case 'missing-token':
+      return '發送失敗：尚未設定司機 LINE Access Token。';
+    case 'missing-recipient':
+      return '發送失敗：找不到這筆司機 LINE 綁定，請重新整理後再試。';
+    case 'send-failed':
+      return '發送失敗：請確認 LINE User ID 正確，且司機已加入官方帳號。';
+    default:
+      return '發送失敗：發生未知錯誤，請稍後再試。';
+  }
 }
 
 export async function createTrip(siteId: string, formData: FormData) {
@@ -33,8 +87,9 @@ export async function createTrip(siteId: string, formData: FormData) {
     if (!elder || elder.siteId !== siteId) throw new Error('長者不存在');
   }
 
-  // 確認鎖定：若該日期已有「確認無誤」的週薪單，禁止新增
+  // 確認鎖定：若該日期已有「確認無誤」的週薪單，或該月份已月結鎖定，禁止新增
   const tripDate = new Date(date + 'T00:00:00.000Z');
+  await assertDateNotMonthlyLocked(siteId, tripDate, 'driverTrips');
   const lockedCount = await prisma.driverWeeklyStatement.count({
     where: { siteId, status: 'confirmed', weekStart: { lte: tripDate }, weekEnd: { gte: tripDate } },
   });
@@ -58,6 +113,8 @@ export async function deleteTrip(siteId: string, id: string) {
   guard(siteId, user);
   const t = await prisma.driverTrip.findUnique({ where: { id } });
   if (!t || t.siteId !== siteId) throw new Error('NOT_FOUND');
+
+  await assertDateNotMonthlyLocked(siteId, t.date, 'driverTrips');
 
   // 確認鎖定
   const lockedCount = await prisma.driverWeeklyStatement.count({
@@ -101,6 +158,40 @@ export async function deleteDriverLineRecipient(siteId: string, recipientId: str
   });
 
   revalidatePath(`/${siteId}/driver-report`);
+}
+
+export async function testDriverLineRecipient(siteId: string, recipientId: string) {
+  const user = await requireUser();
+  guard(siteId, user);
+
+  const result = await sendDriverLineTestMessage(siteId, recipientId);
+  if (!result.ok) redirect(`/${siteId}/driver-report?line=failed&reason=${result.reason}`);
+
+  revalidatePath(`/${siteId}/driver-report`);
+  redirect(`/${siteId}/driver-report?line=test-sent`);
+}
+
+export async function testDriverLineRecipientState(
+  _previousState: DriverLineTestState,
+  formData: FormData
+): Promise<DriverLineTestState> {
+  const siteId = String(formData.get('siteId') || '').trim();
+  const recipientId = String(formData.get('recipientId') || '').trim();
+
+  if (!siteId || !recipientId) {
+    return { status: 'error', message: '發送失敗：缺少司機 LINE 綁定資料。' };
+  }
+
+  const user = await requireUser();
+  guard(siteId, user);
+
+  const result = await sendDriverLineTestMessage(siteId, recipientId);
+  if (!result.ok) {
+    return { status: 'error', message: getDriverLineTestErrorMessage(result.reason) };
+  }
+
+  revalidatePath(`/${siteId}/driver-report`);
+  return { status: 'success', message: `測試訊息已送出給 ${result.driverName}，請司機確認是否收到。` };
 }
 
 export async function sendDriverWeeklyStatement(siteId: string, formData: FormData) {
@@ -163,7 +254,7 @@ export async function sendDriverWeeklyStatement(siteId: string, formData: FormDa
         detailUrl,
         rates: driverRates,
       }),
-    ]);
+    ], 'driver');
   } catch (error) {
     await prisma.driverWeeklyStatement.delete({ where: { id: statement.id } });
     const reason =
@@ -213,9 +304,11 @@ export async function sendDriverWeeklyDetailToLine(statementToken: string) {
       details: Array.isArray(statement.detailJson) ? (statement.detailJson as never[]) : [],
       confirmUrl: `${baseUrl}/driver-pay/${statement.token}?action=confirm`,
       issueUrl: `${baseUrl}/driver-pay/${statement.token}?action=issue`,
+      detailUrl: `${baseUrl}/driver-pay/${statement.token}`,
       days,
       rates: driverRates,
-    })
+    }),
+    'driver'
   );
 
   await prisma.driverWeeklyStatement.update({

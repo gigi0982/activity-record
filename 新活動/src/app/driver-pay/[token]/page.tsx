@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { AlertTriangle, CheckCircle2, FileSearch, MessageSquare } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
 import { LineConfigurationError, LinePushError } from '@/lib/line';
+import { getDriverFacingTripNote } from '@/lib/driver-weekly-line';
 import { sendDriverWeeklyDetailToLine } from '@/app/[site]/driver-report/actions';
 
 type DriverPayAction = 'ack' | 'detail' | 'confirm' | 'issue';
@@ -11,6 +12,7 @@ type SummaryRow = {
   weekdayLabel: string;
   fee: number;
   tripCount: number;
+  calcNote?: string;
 };
 
 type DetailRow = {
@@ -21,6 +23,10 @@ type DetailRow = {
   directionLabel: string;
   fee: number;
   notes: string | null;
+};
+
+type DetailGroup = SummaryRow & {
+  details: DetailRow[];
 };
 
 export default async function DriverPayResponsePage({
@@ -55,40 +61,62 @@ export default async function DriverPayResponsePage({
 
   const summaryRows = Array.isArray(refreshed.summaryJson) ? (refreshed.summaryJson as SummaryRow[]) : [];
   const detailRows = Array.isArray(refreshed.detailJson) ? (refreshed.detailJson as DetailRow[]) : [];
+  const detailGroups = groupTripDetailsByDate(detailRows, summaryRows);
+  const activeSummaryRows = summaryRows.filter((row) => row.tripCount > 0);
+  const totalTripCount = summaryRows.reduce((sum, row) => sum + row.tripCount, 0);
 
   return (
     <div className="min-h-screen bg-slate-50 px-4 py-6">
       <div className="mx-auto max-w-3xl space-y-4">
-        <div className="rounded-2xl bg-white p-6 shadow-sm">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <div className="text-sm text-gray-500">{refreshed.site.name}</div>
-              <h1 className="mt-1 text-2xl font-bold text-gray-900">司機週薪通知</h1>
-              <p className="mt-1 text-sm text-gray-500">
-                {refreshed.weekStart.toISOString().split('T')[0]} ～ {refreshed.weekEnd.toISOString().split('T')[0]}
-              </p>
-            </div>
-            <div className="rounded-full bg-orange-50 px-3 py-1 text-sm font-semibold text-orange-700">
-              ${Number(refreshed.totalFee).toLocaleString()}
+        <div className="overflow-hidden rounded-3xl bg-white shadow-sm">
+          <div className="bg-slate-900 p-6 text-white">
+            <div className="text-sm text-orange-200">{refreshed.site.name}</div>
+            <h1 className="mt-2 text-2xl font-bold">週薪摘要</h1>
+            <p className="mt-1 text-sm text-slate-300">
+              {refreshed.weekStart.toISOString().split('T')[0]} ～ {refreshed.weekEnd.toISOString().split('T')[0]}
+            </p>
+            <div className="mt-5 grid gap-3 sm:grid-cols-2">
+              <div className="rounded-2xl bg-white/10 p-4">
+                <div className="text-xs text-slate-300">總薪資</div>
+                <div className="mt-1 text-3xl font-bold text-orange-200">${Number(refreshed.totalFee).toLocaleString()}</div>
+              </div>
+              <div className="rounded-2xl bg-white/10 p-4">
+                <div className="text-xs text-slate-300">總趟數</div>
+                <div className="mt-1 text-3xl font-bold">{totalTripCount} 趟</div>
+              </div>
             </div>
           </div>
 
-          {statusMessage ? (
-            <div className={`mt-4 rounded-xl border px-4 py-3 text-sm ${statusMessage.tone}`}>
-              {statusMessage.icon}
-              <span className="ml-2">{statusMessage.message}</span>
-            </div>
-          ) : null}
-
-          <div className="mt-4 grid gap-3 sm:grid-cols-5">
-            {summaryRows.map((row) => (
-              <div key={row.date} className="rounded-xl border border-orange-100 bg-orange-50 p-3">
-                <div className="text-sm font-semibold text-orange-900">{row.weekdayLabel}</div>
-                <div className="mt-1 text-xs text-orange-700">{row.date}</div>
-                <div className="mt-2 text-lg font-bold text-orange-600">${row.fee.toLocaleString()}</div>
-                <div className="text-xs text-orange-700">{row.tripCount} 趟</div>
+          <div className="p-6">
+            {statusMessage ? (
+              <div className={`mb-4 rounded-xl border px-4 py-3 text-sm ${statusMessage.tone}`}>
+                {statusMessage.icon}
+                <span className="ml-2">{statusMessage.message}</span>
               </div>
-            ))}
+            ) : null}
+
+            {activeSummaryRows.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-gray-200 px-4 py-6 text-center text-sm text-gray-400">
+                本週沒有接送紀錄
+              </div>
+            ) : (
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {activeSummaryRows.map((row) => (
+                  <div key={row.date} className="rounded-2xl border border-orange-100 bg-orange-50 p-4">
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <div className="font-semibold text-orange-900">{row.weekdayLabel}</div>
+                        <div className="mt-1 text-xs text-orange-700">{row.date}</div>
+                      </div>
+                      <div className="rounded-full bg-white px-2 py-1 text-xs font-semibold text-orange-700">
+                        {row.tripCount} 趟
+                      </div>
+                    </div>
+                    <div className="mt-3 text-2xl font-bold text-orange-600">${row.fee.toLocaleString()}</div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
 
@@ -98,21 +126,46 @@ export default async function DriverPayResponsePage({
             <h2 className="text-lg font-semibold text-gray-900">薪資明細</h2>
           </div>
           <div className="space-y-3">
-            {detailRows.length === 0 ? (
+            {detailGroups.length === 0 ? (
               <div className="rounded-xl border border-dashed border-gray-200 px-4 py-8 text-center text-sm text-gray-400">
                 本週沒有明細資料
               </div>
             ) : (
-              detailRows.map((detail) => (
-                <div key={`${detail.id}-${detail.date}`} className="rounded-xl border border-gray-100 bg-gray-50 px-4 py-3">
-                  <div className="flex flex-wrap items-center gap-2 text-sm">
-                    <span className="font-semibold text-gray-800">{detail.weekdayLabel}</span>
-                    <span className="text-gray-500">{detail.date}</span>
-                    <span className="rounded-full bg-white px-2 py-0.5 text-xs text-gray-600">{detail.directionLabel}</span>
-                    {detail.elderName ? <span className="font-medium text-gray-700">{detail.elderName}</span> : null}
+              detailGroups.map((group) => (
+                <div key={group.date} className="overflow-hidden rounded-2xl border border-orange-100 bg-white shadow-sm">
+                  <div className="bg-orange-50 px-4 py-3">
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <p className="font-semibold text-orange-900">
+                          {group.weekdayLabel} {group.date}
+                        </p>
+                        <p className="mt-1 text-sm text-orange-700">{group.tripCount} 趟接送</p>
+                      </div>
+                      <div className="text-right">
+                        <p className="text-xs text-orange-700">當日薪資</p>
+                        <p className="text-xl font-bold text-orange-600">${group.fee.toLocaleString()}</p>
+                      </div>
+                    </div>
+                    {group.calcNote ? <p className="mt-2 text-xs text-orange-700">{group.calcNote}</p> : null}
                   </div>
-                  <div className="mt-2 text-sm font-semibold text-orange-600">${detail.fee.toLocaleString()}</div>
-                  {detail.notes ? <div className="mt-1 text-sm text-gray-500">{detail.notes}</div> : null}
+                  <div className="divide-y divide-gray-100">
+                    {group.details.map((detail, index) => (
+                      <div key={`${detail.id}-${detail.date}`} className="flex gap-3 px-4 py-3">
+                        <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-gray-100 text-xs font-semibold text-gray-500">
+                          {index + 1}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <p className="font-medium text-gray-900">
+                            {detail.directionLabel}
+                            {detail.elderName ? `｜${detail.elderName}` : ''}
+                          </p>
+                          {getDriverFacingTripNote(detail.notes) ? (
+                            <p className="mt-1 text-sm text-gray-500">{getDriverFacingTripNote(detail.notes)}</p>
+                          ) : null}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               ))
             )}
@@ -230,4 +283,35 @@ function normalizeAction(value: string | undefined): DriverPayAction | null {
   return value === 'ack' || value === 'detail' || value === 'confirm' || value === 'issue'
     ? value
     : null;
+}
+
+function groupTripDetailsByDate(details: DetailRow[], summaryRows: SummaryRow[]): DetailGroup[] {
+  const summaryLookup = new Map(summaryRows.map((row) => [row.date, row]));
+  const groups = new Map<string, DetailGroup>();
+
+  details.forEach((detail) => {
+    const summary = summaryLookup.get(detail.date);
+    const existing = groups.get(detail.date);
+    if (existing) {
+      existing.details.push(detail);
+      return;
+    }
+
+    groups.set(detail.date, {
+      date: detail.date,
+      weekdayLabel: summary?.weekdayLabel ?? detail.weekdayLabel,
+      fee: summary?.fee ?? 0,
+      tripCount: summary?.tripCount ?? 0,
+      calcNote: summary?.calcNote,
+      details: [detail],
+    });
+  });
+
+  return Array.from(groups.values())
+    .map((group) => ({
+      ...group,
+      fee: group.fee || group.details.reduce((sum, detail) => sum + detail.fee, 0),
+      tripCount: group.tripCount || group.details.length,
+    }))
+    .sort((a, b) => a.date.localeCompare(b.date));
 }

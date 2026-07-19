@@ -11,15 +11,27 @@ import {
   PM_LABEL,
   QUICK_AUTO_CREATED_BY,
   QUICK_AUTO_DRIVER_NOTE,
+  buildQuickSlotStatusMap,
+  buildQuickTransportSelectionSets,
+  parseQuickMealSource,
+  resolveQuickActivitySyncTarget,
+  type QuickMealSource,
   type QuickSlotStatus,
   isQuickElderTransportTrip,
   quickMarker,
+  resolveQuickSelectedIds,
+  resolveQuickSlotStatuses,
+  shouldCreateQuickTransportTrips,
+  withQuickMealSource,
   withQuickParticipantStatus,
 } from '@/lib/quick-registration';
 import { requireUser } from '@/lib/session';
+import { assertDateNotMonthlyLocked } from '@/lib/monthly-lock-server';
 import {
   BD03_TRANSPORT_UNIT_FEE,
-  calculateBd03Usage,
+  calculateBd03QuotaUsage,
+  calculateBd03RemainingQuota,
+  calculateTransportChargeForTrip,
   calculateTransportCopay,
   formatCurrency,
   getWelfareCopayRate,
@@ -61,14 +73,29 @@ function getSlotStatuses(formData: FormData, name: string) {
   const statuses = new Map<string, QuickSlotStatus>();
   for (const rawValue of formData.getAll(name)) {
     const [elderId, rawStatus] = String(rawValue).split('|');
-    if (
-      elderId &&
-      (rawStatus === 'regular' || rawStatus === 'unpaid' || rawStatus === 'pending')
-    ) {
+    if (elderId && (rawStatus === 'regular' || rawStatus === 'unpaid')) {
       statuses.set(elderId, rawStatus);
     }
   }
   return statuses;
+}
+
+function getActiveSlotStatuses(statuses: Map<string, QuickSlotStatus>) {
+  return new Map([...statuses].filter(([, status]) => status === 'regular' || status === 'unpaid'));
+}
+
+function getMealSources(formData: FormData, fieldName: string) {
+  const sources = new Map<string, QuickMealSource>();
+  for (const rawValue of formData.getAll(fieldName)) {
+    const [elderId, rawSource] = String(rawValue).split('|');
+    if (
+      elderId &&
+      (rawSource === 'vendorA' || rawSource === 'vendorB' || rawSource === 'selfPurchase' || rawSource === 'other')
+    ) {
+      sources.set(elderId, rawSource);
+    }
+  }
+  return sources;
 }
 
 function getRates(raw: unknown) {
@@ -143,7 +170,8 @@ function countMonthlyBd03Trips(
 ) {
   const tripCounts = new Map<string, number>();
   for (const trip of trips) {
-    if (!trip.elderId || formatDate(trip.date) === selectedDate) continue;
+    const tripDate = formatDate(trip.date);
+    if (!trip.elderId || tripDate >= selectedDate) continue;
     if (
       (trip.direction === 'pickup' || trip.direction === 'dropoff') &&
       isQuickElderTransportTrip(trip.notes, trip.elderId, trip.direction)
@@ -160,14 +188,14 @@ async function upsertActivityForSlot(
   date: Date,
   time: string,
   topic: string,
-  participants: Map<string, QuickSlotStatus>,
-  userName: string
+  participants: Map<string, QuickSlotStatus>
 ) {
   const elderIds = [...participants.keys()];
   const existingActivities = await tx.activity.findMany({
     where: { siteId, date, time },
     select: {
       id: true,
+      createdBy: true,
       leader: true,
       coLeader: true,
       recorder: true,
@@ -178,21 +206,8 @@ async function upsertActivityForSlot(
     },
     orderBy: { createdAt: 'desc' },
   });
-  const existing = existingActivities[0];
-  const duplicateIds = existingActivities.slice(1).map((activity) => activity.id);
-  const safeDuplicateIds = existingActivities
-    .slice(1)
-    .filter(
-      (activity) =>
-        !activity.leader &&
-        !activity.coLeader &&
-        !activity.recorder &&
-        !activity.materials &&
-        !activity.notes &&
-        activity.photos.length === 0 &&
-        activity.purposes.length === 0
-    )
-    .map((activity) => activity.id);
+  const { existingActivity, duplicateIds, safeDuplicateIds } =
+    resolveQuickActivitySyncTarget(existingActivities);
 
   if (duplicateIds.length > 0) {
     await tx.activityParticipant.deleteMany({ where: { activityId: { in: duplicateIds } } });
@@ -202,23 +217,23 @@ async function upsertActivityForSlot(
   }
 
   if (elderIds.length === 0) {
-    if (existing) {
-      await tx.activityParticipant.deleteMany({ where: { activityId: existing.id } });
+    if (existingActivity) {
+      await tx.activityParticipant.deleteMany({ where: { activityId: existingActivity.id } });
     }
     return;
   }
 
-  if (existing) {
+  if (existingActivity) {
     await tx.activity.update({
-      where: { id: existing.id },
+      where: { id: existingActivity.id },
       data: {
         topic,
         activityName: topic,
-        createdBy: userName,
+        createdBy: QUICK_AUTO_CREATED_BY,
       },
     });
     const existingParticipants = await tx.activityParticipant.findMany({
-      where: { activityId: existing.id },
+      where: { activityId: existingActivity.id },
       select: { elderId: true, notes: true },
     });
     const notesByElderId = new Map(
@@ -228,9 +243,9 @@ async function upsertActivityForSlot(
       elderIds.map((elderId) => {
         const status = participants.get(elderId) ?? 'regular';
         return tx.activityParticipant.upsert({
-          where: { activityId_elderId: { activityId: existing.id, elderId } },
+          where: { activityId_elderId: { activityId: existingActivity.id, elderId } },
           create: {
-            activityId: existing.id,
+            activityId: existingActivity.id,
             elderId,
             notes: withQuickParticipantStatus(null, status),
           },
@@ -241,7 +256,7 @@ async function upsertActivityForSlot(
       })
     );
     await tx.activityParticipant.deleteMany({
-      where: { activityId: existing.id, elderId: { notIn: elderIds } },
+      where: { activityId: existingActivity.id, elderId: { notIn: elderIds } },
     });
     return;
   }
@@ -253,7 +268,7 @@ async function upsertActivityForSlot(
       time,
       topic,
       activityName: topic,
-      createdBy: userName,
+      createdBy: QUICK_AUTO_CREATED_BY,
       participants: {
         create: elderIds.map((elderId) => ({
           elderId,
@@ -272,6 +287,10 @@ export async function saveQuickAttendance(siteId: string, formData: FormData) {
   if (!dateText) throw new Error('日期為必填');
 
   const date = parseDateInput(dateText);
+  await assertDateNotMonthlyLocked(siteId, date, 'quickRegistration');
+  await assertDateNotMonthlyLocked(siteId, date, 'activities');
+  await assertDateNotMonthlyLocked(siteId, date, 'finance');
+  await assertDateNotMonthlyLocked(siteId, date, 'driverTrips');
   const monthRange = getMonthRange(dateText.slice(0, 7));
   const topicAM = String(formData.get('topicAM') || '快速活動').trim() || '快速活動';
   const topicPM = String(formData.get('topicPM') || '快速活動').trim() || '快速活動';
@@ -284,30 +303,21 @@ export async function saveQuickAttendance(siteId: string, formData: FormData) {
   const caregiverDropoffPM = getCheckedSet(formData, 'caregiverDropoffPM');
   const meal = getCheckedSet(formData, 'meal');
   const caregiverMeal = getCheckedSet(formData, 'caregiverMeal');
-  const selectedIds = new Set([
-    ...slotAM.keys(),
-    ...slotPM.keys(),
-    ...pickupAM,
-    ...dropoffPM,
-    ...caregiverPickupAM,
-    ...caregiverDropoffPM,
-    ...meal,
-    ...caregiverMeal,
-  ]);
+  const elderMealSources = getMealSources(formData, 'mealSource');
+  const caregiverMealSources = getMealSources(formData, 'caregiverMealSource');
 
-  const [site, elders, monthlyDriverTrips] = await Promise.all([
+  for (const [elderId] of elderMealSources) {
+    if (!meal.has(elderId)) elderMealSources.delete(elderId);
+  }
+  for (const [elderId] of caregiverMealSources) {
+    if (!caregiverMeal.has(elderId)) caregiverMealSources.delete(elderId);
+  }
+
+  const [site, existingActivities, monthlyDriverTrips, existingAutoFinanceRecords] = await Promise.all([
     prisma.site.findUnique({ where: { id: siteId }, select: { feeRates: true } }),
-    prisma.elder.findMany({
-      where: { siteId, isActive: true, id: { in: [...selectedIds] } },
-      select: {
-        id: true,
-        name: true,
-        isSelfFunded: true,
-        isForeign: true,
-        feeOverrides: true,
-        bd03Quota: true,
-        welfareStatus: true,
-      },
+    prisma.activity.findMany({
+      where: { siteId, date, time: { in: [AM_LABEL, PM_LABEL] } },
+      include: { participants: { select: { elderId: true, notes: true } } },
     }),
     prisma.driverTrip.findMany({
       where: {
@@ -317,16 +327,113 @@ export async function saveQuickAttendance(siteId: string, formData: FormData) {
       },
       select: { elderId: true, direction: true, notes: true, date: true },
     }),
+    prisma.financeRecord.findMany({
+      where: {
+        siteId,
+        date,
+        createdBy: QUICK_AUTO_CREATED_BY,
+        category: { in: ['餐費收入', '外傭餐費收入'] },
+      },
+      select: { description: true },
+    }),
   ]);
 
   if (!site) throw new Error('據點不存在');
 
+  const preserveAM =
+    slotAM.size === 0 &&
+    (slotPM.size > 0 || dropoffPM.size > 0 || caregiverDropoffPM.size > 0);
+  const preservePM =
+    slotPM.size === 0 &&
+    (slotAM.size > 0 || pickupAM.size > 0 || caregiverPickupAM.size > 0);
+  const preserveMorningTransport =
+    pickupAM.size === 0 &&
+    caregiverPickupAM.size === 0 &&
+    preserveAM;
+  const preserveAfternoonTransport =
+    dropoffPM.size === 0 &&
+    caregiverDropoffPM.size === 0 &&
+    preservePM;
+  const resolvedSlotAM = resolveQuickSlotStatuses(
+    slotAM,
+    getActiveSlotStatuses(buildQuickSlotStatusMap(existingActivities, AM_LABEL)),
+    preserveAM
+  );
+  const resolvedSlotPM = resolveQuickSlotStatuses(
+    slotPM,
+    getActiveSlotStatuses(buildQuickSlotStatusMap(existingActivities, PM_LABEL)),
+    preservePM
+  );
+  const existingDayDriverTrips = monthlyDriverTrips.filter((trip) => formatDate(trip.date) === dateText);
+  const existingTransportSelections = buildQuickTransportSelectionSets(existingDayDriverTrips);
+  const resolvedPickupAM = resolveQuickSelectedIds(
+    pickupAM,
+    existingTransportSelections.pickupElders,
+    preserveMorningTransport
+  );
+  const resolvedCaregiverPickupAM = resolveQuickSelectedIds(
+    caregiverPickupAM,
+    existingTransportSelections.caregiverPickupElders,
+    preserveMorningTransport
+  );
+  const resolvedDropoffPM = resolveQuickSelectedIds(
+    dropoffPM,
+    existingTransportSelections.dropoffElders,
+    preserveAfternoonTransport
+  );
+  const resolvedCaregiverDropoffPM = resolveQuickSelectedIds(
+    caregiverDropoffPM,
+    existingTransportSelections.caregiverDropoffElders,
+    preserveAfternoonTransport
+  );
+  for (const elderId of meal) {
+    if (elderMealSources.has(elderId)) continue;
+    const existingSource = parseQuickMealSource(
+      existingAutoFinanceRecords.find((record) =>
+        record.description?.includes(quickMarker(elderId, 'meal'))
+      )?.description
+    );
+    if (existingSource) elderMealSources.set(elderId, existingSource);
+  }
+  for (const elderId of caregiverMeal) {
+    if (caregiverMealSources.has(elderId)) continue;
+    const existingSource = parseQuickMealSource(
+      existingAutoFinanceRecords.find((record) =>
+        record.description?.includes(quickMarker(elderId, 'caregiverMeal'))
+      )?.description
+    );
+    if (existingSource) caregiverMealSources.set(elderId, existingSource);
+  }
+
+  const selectedIds = new Set([
+    ...resolvedSlotAM.keys(),
+    ...resolvedSlotPM.keys(),
+    ...resolvedPickupAM,
+    ...resolvedDropoffPM,
+    ...resolvedCaregiverPickupAM,
+    ...resolvedCaregiverDropoffPM,
+    ...meal,
+    ...caregiverMeal,
+  ]);
+  const elders = await prisma.elder.findMany({
+    where: { siteId, isActive: true, id: { in: [...selectedIds] } },
+    select: {
+      id: true,
+      name: true,
+      isSelfFunded: true,
+      isForeign: true,
+      feeOverrides: true,
+      bd03Quota: true,
+      welfareStatus: true,
+    },
+  });
+
   const elderMap = new Map(elders.map((elder) => [elder.id, elder]));
   const validSlotAM = new Map(
-    [...slotAM].filter(([elderId]) => elderMap.has(elderId))
+    [...resolvedSlotAM].filter(([elderId]) => elderMap.has(elderId))
   );
   const validSlotPM = new Map(
-    [...slotPM].filter(([elderId]) => elderMap.has(elderId))
+    [...resolvedSlotPM].filter(([elderId]) => elderMap.has(elderId))
   );
   const siteRates = getRates(site.feeRates);
   const monthlyBd03TripCounts = countMonthlyBd03Trips(monthlyDriverTrips, dateText);
@@ -344,6 +451,14 @@ export async function saveQuickAttendance(siteId: string, formData: FormData) {
     const billablePM = pmStatus === 'regular';
     if (!hasAM && !hasPM) continue;
     const billableAttendance = billableAM || billablePM;
+    const transportTrips = shouldCreateQuickTransportTrips({
+      amStatus,
+      pmStatus,
+      pickup: resolvedPickupAM.has(elder.id),
+      dropoff: resolvedDropoffPM.has(elder.id),
+      caregiverPickup: resolvedCaregiverPickupAM.has(elder.id),
+      caregiverDropoff: resolvedCaregiverDropoffPM.has(elder.id),
+    });
     const rates = getElderRates(elder, siteRates);
 
     if (billableAttendance && meal.has(elder.id)) {
@@ -353,7 +468,11 @@ export async function saveQuickAttendance(siteId: string, formData: FormData) {
         category: '餐費收入',
         amount: rates.mealFee,
         date,
-        description: `${dateText} ${elder.name} 用餐 × $${rates.mealFee} ${quickMarker(elder.id, 'meal')}`,
+        description: `${withQuickMealSource(
+          `${dateText} ${elder.name} 用餐 × $${rates.mealFee}`,
+          elderMealSources.get(elder.id) ?? '',
+          siteId
+        )} ${quickMarker(elder.id, 'meal')}`,
         createdBy: QUICK_AUTO_CREATED_BY,
       });
     }
@@ -365,7 +484,11 @@ export async function saveQuickAttendance(siteId: string, formData: FormData) {
         category: '外傭餐費收入',
         amount: rates.caregiverMealFee,
         date,
-        description: `${dateText} ${elder.name} 外傭用餐 × $${rates.caregiverMealFee} ${quickMarker(elder.id, 'caregiverMeal')}`,
+        description: `${withQuickMealSource(
+          `${dateText} ${elder.name} 外傭用餐 × $${rates.caregiverMealFee}`,
+          caregiverMealSources.get(elder.id) ?? '',
+          siteId
+        )} ${quickMarker(elder.id, 'caregiverMeal')}`,
         createdBy: QUICK_AUTO_CREATED_BY,
       });
     }
@@ -393,38 +516,49 @@ export async function saveQuickAttendance(siteId: string, formData: FormData) {
       });
     }
 
-    const elderTransportFee = calculateTransportCopay(elder.welfareStatus, BD03_TRANSPORT_UNIT_FEE);
+    const elderTransportCopay = calculateTransportCopay(elder.welfareStatus, BD03_TRANSPORT_UNIT_FEE);
     const welfareLabel = getWelfareStatusLabel(elder.welfareStatus);
     const welfareRate = Math.round(getWelfareCopayRate(elder.welfareStatus) * 100);
     const bd03Quota = elder.bd03Quota === null ? null : Number(elder.bd03Quota);
-    const baseBd03Used = calculateBd03Usage(
-      monthlyBd03TripCounts.get(elder.id) ?? 0,
-      BD03_TRANSPORT_UNIT_FEE
-    );
-    let plannedBd03Usage = 0;
+    const baseBd03TripCount = monthlyBd03TripCounts.get(elder.id) ?? 0;
+    let plannedBd03TripCount = 0;
     const getTransportDescription = (label: string, marker: string) => {
-      plannedBd03Usage += BD03_TRANSPORT_UNIT_FEE;
-      const usedAfter = baseBd03Used + plannedBd03Usage;
-      const remaining = bd03Quota === null ? null : bd03Quota - usedAfter;
+      const previousTripCount = baseBd03TripCount + plannedBd03TripCount;
+      plannedBd03TripCount += 1;
+      const transportFee = calculateTransportChargeForTrip(
+        elder.welfareStatus,
+        bd03Quota,
+        previousTripCount,
+        BD03_TRANSPORT_UNIT_FEE
+      );
+      const tripCountAfter = previousTripCount + 1;
+      const usedAfter = calculateBd03QuotaUsage(bd03Quota, tripCountAfter, BD03_TRANSPORT_UNIT_FEE);
+      const remaining = calculateBd03RemainingQuota(bd03Quota, tripCountAfter, BD03_TRANSPORT_UNIT_FEE);
       const quotaText =
         remaining === null
           ? 'BD03額度未設定'
           : `BD03剩餘 ${formatCurrency(remaining)}${remaining < 0 ? '（BD03額度不足）' : ''}`;
-      return `${dateText} ${elder.name} ${label}交通自付額：BD03 ${formatCurrency(
-        BD03_TRANSPORT_UNIT_FEE
-      )} × ${welfareLabel} ${welfareRate}% = ${formatCurrency(
-        elderTransportFee
-      )}；本月已扣 ${formatCurrency(usedAfter)}，${quotaText} ${marker}`;
+      const chargeText =
+        transportFee === BD03_TRANSPORT_UNIT_FEE
+          ? `超過BD03可補助趟數，收全額 ${formatCurrency(BD03_TRANSPORT_UNIT_FEE)}`
+          : `BD03 ${formatCurrency(BD03_TRANSPORT_UNIT_FEE)} × ${welfareLabel} ${welfareRate}% = ${formatCurrency(
+              elderTransportCopay
+            )}`;
+      return {
+        amount: transportFee,
+        description: `${dateText} ${elder.name} ${label}交通自付額：${chargeText}；本月已扣 ${formatCurrency(usedAfter)}，${quotaText} ${marker}`,
+      };
     };
-    if (billableAM && pickupAM.has(elder.id)) {
+    if (transportTrips.pickup) {
       driverExpense += rates.driverFee;
+      const transportCharge = getTransportDescription('去程', quickMarker(elder.id, 'pickup'));
       financeRecords.push({
         siteId,
         type: 'income',
         category: '交通自付額',
-        amount: elderTransportFee,
+        amount: transportCharge.amount,
         date,
-        description: getTransportDescription('去程', quickMarker(elder.id, 'pickup')),
+        description: transportCharge.description,
         createdBy: QUICK_AUTO_CREATED_BY,
       });
       driverTrips.push({
@@ -436,15 +570,16 @@ export async function saveQuickAttendance(siteId: string, formData: FormData) {
         notes: `${QUICK_AUTO_DRIVER_NOTE}：${elder.name} 去程 ${quickMarker(elder.id, 'pickup')}`,
       });
     }
-    if (billablePM && dropoffPM.has(elder.id)) {
+    if (transportTrips.dropoff) {
       driverExpense += rates.driverFee;
+      const transportCharge = getTransportDescription('回程', quickMarker(elder.id, 'dropoff'));
       financeRecords.push({
         siteId,
         type: 'income',
         category: '交通自付額',
-        amount: elderTransportFee,
+        amount: transportCharge.amount,
         date,
-        description: getTransportDescription('回程', quickMarker(elder.id, 'dropoff')),
+        description: transportCharge.description,
         createdBy: QUICK_AUTO_CREATED_BY,
       });
       driverTrips.push({
@@ -456,7 +591,7 @@ export async function saveQuickAttendance(siteId: string, formData: FormData) {
         notes: `${QUICK_AUTO_DRIVER_NOTE}：${elder.name} 回程 ${quickMarker(elder.id, 'dropoff')}`,
       });
     }
-    if (billableAM && caregiverPickupAM.has(elder.id)) {
+    if (transportTrips.caregiverPickup) {
       driverExpense += rates.caregiverDriverFee;
       financeRecords.push({
         siteId,
@@ -476,7 +611,7 @@ export async function saveQuickAttendance(siteId: string, formData: FormData) {
         notes: `${QUICK_AUTO_DRIVER_NOTE}：${elder.name} 外傭去程 ${quickMarker(elder.id, 'caregiverPickup')}`,
       });
     }
-    if (billablePM && caregiverDropoffPM.has(elder.id)) {
+    if (transportTrips.caregiverDropoff) {
       driverExpense += rates.caregiverDriverFee;
       financeRecords.push({
         siteId,
@@ -500,8 +635,8 @@ export async function saveQuickAttendance(siteId: string, formData: FormData) {
 
   await prisma.$transaction(
     async (tx) => {
-      await upsertActivityForSlot(tx, siteId, date, AM_LABEL, topicAM, validSlotAM, user.name);
-      await upsertActivityForSlot(tx, siteId, date, PM_LABEL, topicPM, validSlotPM, user.name);
+      await upsertActivityForSlot(tx, siteId, date, AM_LABEL, topicAM, validSlotAM);
+      await upsertActivityForSlot(tx, siteId, date, PM_LABEL, topicPM, validSlotPM);
 
       await tx.financeRecord.deleteMany({
         where: {

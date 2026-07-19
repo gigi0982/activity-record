@@ -14,13 +14,14 @@
 | 模組 | 路徑 | 說明 |
 |------|------|------|
 | 認證 | `/login`, `/api/auth/*` | JWT Session、4 種角色 |
-| 長者管理 | `/[site]/elders` | CRUD、軟刪除、緊急聯絡人 |
+| 長者管理 | `/[site]/elders` | CRUD、軟刪除、緊急聯絡人、批次匯入 |
+| 長者評估 | `/[site]/elders/assessment-scales` 等 | 評估量表、照顧者負荷量表、滿意度調查、關懷訪視、服務申請書 |
 | 活動管理 | `/[site]/activities` | CRUD、月份篩選、3 項評分 |
 | 快速登記 | `/[site]/quick` | 一頁式簽到 |
 | 主題庫 / 課表 | `/[site]/topics`, `/[site]/schedule` | 主題自動帶入活動表單 |
 | 健康紀錄 | `/[site]/health` | 量測登記 + **異常 LINE 推播** |
 | 家屬 LINE | `/[site]/line-settings` | 綁定、通知選項 |
-| 支出登記 | `/[site]/expense` | 分類、月份篩選 |
+| 支出登記 | `/[site]/expense` | 零用金收入/支出、月份篩選、月結結轉 |
 | 月結報表 | `/[site]/fees` | 收支對照 |
 | 收費設定 | `/[site]/fee-settings` | 月費/餐費/交通費 |
 | 司機報表 | `/[site]/driver-report` | 趟次、車資合計 |
@@ -28,25 +29,22 @@
 | 執行追蹤 | `/[site]/tracking` | 進度條 |
 | 季度報表 | `/[site]/reports/quarterly` | 活動/評分/熱門主題 |
 | 跨季比較 | `/[site]/reports/compare` | 變化率 |
-| 管理後台 | `/admin/users`, `/admin/finance` | 帳號 CRUD、跨據點財務 |
+| 管理後台 | `/admin/users`, `/admin/finance`, `/admin/audit` | 帳號 CRUD、跨據點財務、稽核紀錄 |
+| LINE 發票草稿 | `/admin/line-receipts` | 記帳 Channel 傳入的待確認草稿 |
+| BD03 額度 | `/admin/bd03` | 跨據點 BD03 補助額度 |
 
-## Vercel 部署
+## Vercel + Supabase 部署
+
+本專案正式環境採用 **Vercel 部署 Next.js**，資料庫使用 **Supabase PostgreSQL**。不需要使用 Render Blueprint。
 
 ### 1. Vercel 建立專案
 - Framework: **Next.js**
 - **Root Directory: `新活動`**（重要！）
-- Build Command: `prisma generate && next build`
+- Build Command: `prisma generate && next build --webpack`
 
 ### 2. 環境變數
-```
-DATABASE_URL       # Supabase Pooling (port 6543, ?pgbouncer=true)
-DIRECT_URL         # 優先用 Supabase Direct (port 5432)；若目前網路無法直連，可暫時與 DATABASE_URL 相同
-AUTH_SECRET        # 至少 32 字元隨機字串
-AUTH_PROVIDER      # local 或 supabase
-SUPABASE_URL       # 若 AUTH_PROVIDER=supabase，直接查 public.users
-SUPABASE_SERVICE_ROLE_KEY  # 若 AUTH_PROVIDER=supabase，伺服器端使用
-LINE_CHANNEL_ACCESS_TOKEN  # 選填
-```
+
+完整清單(含必填的 `CRON_SECRET`、`ASSIGN_DRIVER_API_SECRET` 與各 LINE Channel 變數)請見 **[DEPLOYMENT.md](DEPLOYMENT.md)**,以該文件為唯一事實來源。
 
 ### 3. 初始化資料庫（本機一次）
 ```bash
@@ -57,8 +55,24 @@ npx prisma db push
 npx tsx prisma/seed.ts
 ```
 
-### 4. 預設帳號（密碼 = `{帳號}2026`）
+### 4. 部署到正式站
+```bash
+cd 新活動
+npm run lint
+npm run build
+npm run deploy:vercel-prebuilt
+```
+
+部署後可檢查：
+
+```bash
+curl -s https://new-activity-nine.vercel.app/api/health
+```
+
+### 5. 預設帳號（密碼 = `{帳號}2026`）
 `admin` / `sanxing` / `luodong` / `dongguashan` / `jiaoxi`
+
+> ⚠️ 這是 seed 的初始密碼,正式環境啟用後請立即於 `/admin/users` 更改所有帳號密碼。
 
 ## 本機開發
 ```bash
@@ -82,7 +96,3 @@ npm run import:elder-rosters -- --dir /path/to/rosters
 ```
 
 目前專案已實測可使用 **Supabase Auth（`public.users`）+ Supabase PostgreSQL pooler** 直接運行，不再依賴本機 Postgres fallback。
-
-## 已驗證
-- `npx tsc --noEmit` ✅ 0 錯誤
-- `next build` ✅ 26 條路由編譯成功

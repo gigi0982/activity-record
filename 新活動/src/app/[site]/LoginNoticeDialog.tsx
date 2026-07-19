@@ -36,7 +36,7 @@ export function LoginNoticeDialog({ items }: { items: SiteNoticePopupItem[] }) {
             </div>
             <div>
               <h2 className="text-lg font-semibold text-gray-900">登入提醒</h2>
-              <p className="mt-1 text-sm text-gray-500">這次登入需要留意的公告、診斷書與關懷訪視提醒。</p>
+              <p className="mt-1 text-sm text-gray-500">這次登入需要留意的公告、診斷書、關懷訪視與定期評估提醒。</p>
             </div>
           </div>
           <button
@@ -66,7 +66,7 @@ export function LoginNoticeDialog({ items }: { items: SiteNoticePopupItem[] }) {
               <div className="flex items-center gap-2 text-xs font-medium">
                 <span
                     className={`rounded-full px-2 py-0.5 ${
-                      item.kind === 'assessmentAlert'
+                      item.kind === 'assessmentAlert' || item.kind === 'assessmentFrequency'
                         ? 'bg-red-100 text-red-700'
                         : item.kind === 'certificate' || item.kind === 'careVisit'
                         ? item.tone === 'red'
@@ -77,6 +77,8 @@ export function LoginNoticeDialog({ items }: { items: SiteNoticePopupItem[] }) {
                 >
                   {item.kind === 'assessmentAlert'
                     ? '評估等級警示'
+                    : item.kind === 'assessmentFrequency'
+                      ? '定期評估提醒'
                     : item.kind === 'certificate'
                     ? '診斷書提醒'
                     : item.kind === 'careVisit'

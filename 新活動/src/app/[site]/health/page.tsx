@@ -12,6 +12,7 @@ import { prisma } from '@/lib/prisma';
 import { todayTW } from '@/lib/utils';
 import { SubmitButton } from '@/components/SubmitButton';
 import { createHealthRecord, deleteHealthRecord } from './actions';
+import { HealthTimeControls } from './HealthTimeControls';
 
 function parseDateInput(dateText: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dateText)) return null;
@@ -181,40 +182,7 @@ export default async function HealthPage({
         </div>
       </section>
 
-      <form className="mb-4 grid gap-3 rounded-xl bg-white p-4 shadow-sm md:grid-cols-[1fr_1fr_auto]">
-        <div>
-          <label htmlFor="date" className="mb-1 block text-xs font-medium text-gray-500">
-            量測日期
-          </label>
-          <input
-            id="date"
-            type="date"
-            name="date"
-            defaultValue={selectedDate}
-            className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
-          />
-        </div>
-        <div>
-          <label htmlFor="slot" className="mb-1 block text-xs font-medium text-gray-500">
-            量測時段
-          </label>
-          <select
-            id="slot"
-            name="slot"
-            defaultValue={selectedSlot}
-            className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm"
-          >
-            <option value="上午">上午</option>
-            <option value="下午">下午</option>
-          </select>
-        </div>
-        <button
-          type="submit"
-          className="mt-5 rounded-lg border bg-white px-4 py-2 text-sm font-medium hover:bg-gray-50"
-        >
-          切換時段
-        </button>
-      </form>
+      <HealthTimeControls siteId={siteId} selectedDate={selectedDate} selectedSlot={selectedSlot} />
 
       <div className="mb-4 grid grid-cols-3 gap-3">
         <Stat label="長者人數" value={`${elders.length} 位`} />

@@ -11,6 +11,9 @@ function LoginForm() {
 
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');
+  const [otp, setOtp] = useState('');
+  const [needsOtp, setNeedsOtp] = useState(false);
+  const [rememberDevice, setRememberDevice] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
@@ -22,10 +25,18 @@ function LoginForm() {
       const res = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, password }),
+        body: JSON.stringify({ name, password, otp, rememberDevice }),
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
+        if (data.twoFactorSetupRequired) {
+          const params = new URLSearchParams({ from });
+          if (rememberDevice) params.set('rememberDevice', '1');
+          router.replace(`/setup-2fa?${params.toString()}`);
+          router.refresh();
+          return;
+        }
+        setNeedsOtp(Boolean(data.twoFactorRequired));
         setError(data.message || '登入失敗');
         setLoading(false);
         return;
@@ -90,6 +101,45 @@ function LoginForm() {
               placeholder="輸入密碼…"
             />
           </div>
+
+          <label className="flex items-start gap-3 rounded-lg border border-sky-100 bg-sky-50/70 px-4 py-3 text-sm text-gray-700">
+            <input
+              type="checkbox"
+              checked={rememberDevice}
+              onChange={(e) => setRememberDevice(e.target.checked)}
+              className="mt-0.5 h-4 w-4 rounded border-gray-300 text-sky-600 focus:ring-sky-500"
+            />
+            <span>
+              記住這台裝置 30 天
+              <span className="mt-1 block text-xs text-gray-500">
+                僅建議在個人或固定使用的電腦啟用，之後可略過兩階段驗證碼。
+              </span>
+            </span>
+          </label>
+
+          {needsOtp ? (
+            <div>
+              <label htmlFor="login-otp" className="mb-1.5 block text-sm font-medium text-gray-700">
+                兩階段驗證碼
+              </label>
+              <input
+                id="login-otp"
+                name="otp"
+                type="text"
+                inputMode="numeric"
+                pattern="[0-9]{6}"
+                value={otp}
+                onChange={(e) => setOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                autoComplete="one-time-code"
+                required
+                className="w-full rounded-lg border border-gray-300 px-4 py-3 focus:border-sky-500 focus-visible:ring-2 focus-visible:ring-sky-500/30"
+                placeholder="輸入 6 碼驗證碼"
+              />
+              <p className="mt-1 text-xs text-gray-500">
+                管理員帳號需搭配驗證器 App 的 6 碼動態密碼登入。
+              </p>
+            </div>
+          ) : null}
 
           {error && (
             <div

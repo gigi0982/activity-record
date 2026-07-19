@@ -10,13 +10,35 @@ export type ExcelSheet = {
   headerRowIndexes?: number[];
 };
 
+export type DownloadAuditPayload = {
+  siteId: string;
+  filename?: string;
+  targetType: string;
+  targetId?: string;
+  metadata?: Record<string, unknown>;
+};
+
+async function logDownload(audit?: DownloadAuditPayload) {
+  if (!audit) return;
+  try {
+    await fetch('/api/audit/file-download', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(audit),
+      keepalive: true,
+    });
+  } catch {
+    // 不阻擋使用者下載；伺服器端仍會記錄登入/其他稽核事件。
+  }
+}
+
 function escapeXml(value: string) {
   return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
+    .replace(/&/g, String.fromCharCode(38) + 'amp;')
+    .replace(/</g, String.fromCharCode(38) + 'lt;')
+    .replace(/>/g, String.fromCharCode(38) + 'gt;')
+    .replace(/"/g, String.fromCharCode(38) + 'quot;')
+    .replace(/'/g, String.fromCharCode(38) + 'apos;');
 }
 
 function safeSheetName(name: string) {
@@ -63,15 +85,20 @@ export function ExcelDownloadButton({
   disabled = false,
   disabledReason,
   buttonText = '下載 Excel',
+  audit,
 }: {
   filename: string;
   sheets: ExcelSheet[];
   disabled?: boolean;
   disabledReason?: string;
   buttonText?: string;
+  audit?: DownloadAuditPayload;
 }) {
-  function handleDownload() {
+  async function handleDownload() {
     if (disabled) return;
+    const downloadFilename = filename.endsWith('.xls') ? filename : `${filename}.xls`;
+    await logDownload(audit ? { ...audit, filename: audit.filename ?? downloadFilename } : undefined);
+
     const workbook = buildWorkbook(sheets);
     const blob = new Blob([workbook], {
       type: 'application/vnd.ms-excel;charset=utf-8',
@@ -79,7 +106,7 @@ export function ExcelDownloadButton({
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = filename.endsWith('.xls') ? filename : `${filename}.xls`;
+    link.download = downloadFilename;
     document.body.appendChild(link);
     link.click();
     link.remove();

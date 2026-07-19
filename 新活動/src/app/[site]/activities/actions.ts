@@ -5,6 +5,7 @@ import { redirect } from 'next/navigation';
 import { prisma } from '@/lib/prisma';
 import { requireUser } from '@/lib/session';
 import { canAccessSite } from '@/lib/auth';
+import { assertDateNotMonthlyLocked } from '@/lib/monthly-lock-server';
 
 function guard(siteId: string, user: Awaited<ReturnType<typeof requireUser>>) {
   if (!canAccessSite(user, siteId)) throw new Error('FORBIDDEN');
@@ -62,6 +63,8 @@ export async function createActivity(siteId: string, formData: FormData) {
     .map((s) => s.trim())
     .filter(Boolean);
 
+  await assertDateNotMonthlyLocked(siteId, new Date(date), 'activities');
+
   const participants = parseParticipants(formData);
   await ensureParticipantsBelongToSite(siteId, participants);
 
@@ -104,6 +107,10 @@ export async function updateActivity(siteId: string, activityId: string, formDat
   const existing = await prisma.activity.findUnique({ where: { id: activityId } });
   if (!existing || existing.siteId !== siteId) throw new Error('活動不存在');
 
+  const nextDate = new Date(String(formData.get('date') || existing.date.toISOString()));
+  await assertDateNotMonthlyLocked(siteId, existing.date, 'activities');
+  await assertDateNotMonthlyLocked(siteId, nextDate, 'activities');
+
   const purposes = String(formData.get('purposes') || '')
     .split(/[,、]/)
     .map((s) => s.trim())
@@ -121,7 +128,7 @@ export async function updateActivity(siteId: string, activityId: string, formDat
     prisma.activity.update({
       where: { id: activityId },
       data: {
-        date: new Date(String(formData.get('date') || existing.date.toISOString())),
+        date: nextDate,
         time: String(formData.get('time') || '') || null,
         topic: String(formData.get('topic') || existing.topic),
         activityName: String(formData.get('activityName') || '') || null,
@@ -158,6 +165,8 @@ export async function deleteActivity(siteId: string, activityId: string) {
 
   const existing = await prisma.activity.findUnique({ where: { id: activityId } });
   if (!existing || existing.siteId !== siteId) throw new Error('活動不存在');
+
+  await assertDateNotMonthlyLocked(siteId, existing.date, 'activities');
 
   await prisma.activity.delete({ where: { id: activityId } });
 

@@ -66,7 +66,13 @@ async function listWorkbookFiles(dir: string) {
 }
 
 function findWorkbookForSite(files: string[], target: SiteImportTarget) {
-  return files.find((file) => target.keywords.every((keyword) => file.includes(keyword))) || null;
+  const matches = files.filter((file) => target.keywords.every((keyword) => file.includes(keyword)));
+  if (matches.length === 0) return null;
+  return matches.sort((left, right) => {
+    const leftScore = Number(/個案清冊|清冊/.test(left));
+    const rightScore = Number(/個案清冊|清冊/.test(right));
+    return rightScore - leftScore || left.localeCompare(right, 'zh-Hant');
+  })[0];
 }
 
 async function findExistingElder(siteId: string, row: ElderImportRow) {
@@ -89,6 +95,8 @@ async function importRow(siteId: string, row: ElderImportRow, existing: Existing
       data: {
         caseNumber: row.caseNumber || existing.caseNumber,
         intakeDate: toDate(row.intakeDate) || existing.intakeDate,
+        closureDate: toDate(row.closureDate),
+        closureReason: row.closureReason || null,
         birthDate: toDate(row.birthDate) || existing.birthDate,
         cmsLevel: row.cmsLevel || existing.cmsLevel,
         cdrLevel: row.cdrLevel || existing.cdrLevel,
@@ -97,7 +105,7 @@ async function importRow(siteId: string, row: ElderImportRow, existing: Existing
         dynamicInterests: mergeUnique(existing.dynamicInterests, row.dynamicInterests),
         staticInterests: mergeUnique(existing.staticInterests, row.staticInterests),
         notes: mergeNotes(existing.notes, row.notes),
-        isActive: true,
+        isActive: !row.closureDate,
       },
     });
     return 'update' as const;
@@ -109,6 +117,8 @@ async function importRow(siteId: string, row: ElderImportRow, existing: Existing
       name: row.name,
       caseNumber: row.caseNumber,
       intakeDate: toDate(row.intakeDate),
+      closureDate: toDate(row.closureDate),
+      closureReason: row.closureReason,
       birthDate: toDate(row.birthDate),
       cmsLevel: row.cmsLevel,
       cdrLevel: row.cdrLevel,
@@ -117,7 +127,7 @@ async function importRow(siteId: string, row: ElderImportRow, existing: Existing
       dynamicInterests: row.dynamicInterests,
       staticInterests: row.staticInterests,
       notes: row.notes,
-      isActive: true,
+      isActive: !row.closureDate,
       emergencyContact: Prisma.JsonNull,
     },
   });

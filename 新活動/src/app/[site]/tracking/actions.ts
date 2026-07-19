@@ -4,6 +4,7 @@ import { revalidatePath } from 'next/cache';
 import { prisma } from '@/lib/prisma';
 import { requireUser } from '@/lib/session';
 import { canAccessSite } from '@/lib/auth';
+import { writeAuditLog } from '@/lib/audit-log';
 
 function guard(siteId: string, user: Awaited<ReturnType<typeof requireUser>>) {
   if (!canAccessSite(user, siteId)) throw new Error('FORBIDDEN');
@@ -46,5 +47,20 @@ export async function deleteTracking(siteId: string, id: string) {
   const t = await prisma.trackingItem.findUnique({ where: { id } });
   if (!t || t.siteId !== siteId) throw new Error('NOT_FOUND');
   await prisma.trackingItem.delete({ where: { id } });
+  await writeAuditLog({
+    action: 'tracking.delete',
+    siteId,
+    targetType: 'trackingItem',
+    targetId: id,
+    user,
+    metadata: {
+      title: t.title,
+      category: t.category,
+      status: t.status,
+      progress: t.progress,
+      dueDate: t.dueDate,
+    },
+    severity: 'warning',
+  });
   revalidatePath(`/${siteId}/tracking`);
 }

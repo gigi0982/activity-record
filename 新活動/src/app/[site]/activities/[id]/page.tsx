@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ArrowLeft } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
+import { buildActivityTopicOptions } from '@/lib/activity-topics';
 import { updateActivity, deleteActivity } from '../actions';
 import { ActivityForm } from '@/components/ActivityForm';
 
@@ -24,7 +25,7 @@ export default async function EditActivityPage({
     }),
     prisma.topic.findMany({
       where: { siteId, isActive: true },
-      select: { name: true },
+      select: { name: true, isActive: true },
       orderBy: { name: 'asc' },
     }),
   ]);
@@ -56,7 +57,8 @@ export default async function EditActivityPage({
         <ActivityForm
           action={updateAction}
           elders={elders}
-          topicSuggestions={topics.map((t) => t.name)}
+          topicSuggestions={buildActivityTopicOptions(topics)}
+          topicManageHref={`/${siteId}/topics`}
           defaultDate={activity.date.toISOString().split('T')[0]}
           defaultValues={{
             time: activity.time || '',
@@ -79,6 +81,7 @@ export default async function EditActivityPage({
             })),
           }}
           submitLabel="儲存變更"
+          draftStorageKey={`activity-draft:${siteId}:${id}`}
         />
 
         <form action={deleteAction} className="mt-4">

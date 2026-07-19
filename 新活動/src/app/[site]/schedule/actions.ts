@@ -4,6 +4,7 @@ import { revalidatePath } from 'next/cache';
 import { prisma } from '@/lib/prisma';
 import { requireUser } from '@/lib/session';
 import { canAccessSite } from '@/lib/auth';
+import { writeAuditLog } from '@/lib/audit-log';
 
 function guard(siteId: string, user: Awaited<ReturnType<typeof requireUser>>) {
   if (!canAccessSite(user, siteId)) throw new Error('FORBIDDEN');
@@ -29,5 +30,19 @@ export async function deleteSchedule(siteId: string, id: string) {
   const schedule = await prisma.schedule.findUnique({ where: { id } });
   if (!schedule || schedule.siteId !== siteId) throw new Error('NOT_FOUND');
   await prisma.schedule.delete({ where: { id } });
+  await writeAuditLog({
+    action: 'schedule.delete',
+    siteId,
+    targetType: 'schedule',
+    targetId: id,
+    user,
+    metadata: {
+      weekday: schedule.weekday,
+      timeSlot: schedule.timeSlot,
+      topic: schedule.topic,
+      leader: schedule.leader,
+    },
+    severity: 'warning',
+  });
   revalidatePath(`/${siteId}/schedule`);
 }

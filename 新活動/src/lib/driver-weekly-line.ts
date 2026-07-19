@@ -1,4 +1,5 @@
 import type { DriverTrip } from '@prisma/client';
+import { QUICK_AUTO_DRIVER_NOTE } from './quick-registration';
 
 type TripWithElder = DriverTrip & {
   elder?: { name: string } | null;
@@ -27,7 +28,17 @@ export type DriverWeeklyTripDetail = {
   notes: string | null;
 };
 
+type DriverWeeklyDetailDayGroup = {
+  date: string;
+  weekdayLabel: string;
+  fee: number;
+  tripCount: number;
+  calcNote?: string;
+  details: DriverWeeklyTripDetail[];
+};
+
 const WEEKDAY_LABELS = ['週一', '週二', '週三', '週四', '週五'] as const;
+const MAX_TRIPS_PER_DAY_CARD = 10;
 
 export function getPublicAppUrl() {
   const candidates = [
@@ -86,7 +97,7 @@ export function buildDriverWeeklySummary(
         elderName: trip.elder?.name || null,
         directionLabel: trip.direction === 'pickup' ? '去程' : '回程',
         fee: trip.fee ? Number(trip.fee) : 0,
-        notes: trip.notes || null,
+        notes: getDriverFacingTripNote(trip.notes),
       };
     })
     .sort((a, b) => a.date.localeCompare(b.date) || a.directionLabel.localeCompare(b.directionLabel));
@@ -108,83 +119,61 @@ export function buildDriverWeeklySummaryFlex(payload: {
   detailUrl: string;
   rates?: DriverSalaryRates;
 }) {
-  const rateNote =
-    payload.rates && payload.rates.perTrip > 0 && payload.rates.minDaily > 0
-      ? `費率：每趟 ${money(payload.rates.perTrip)}，每日保底 ${money(payload.rates.minDaily)}`
-      : null;
+  const activeDays = payload.days.filter((day) => day.tripCount > 0);
+  const totalTripCount = payload.days.reduce((sum, day) => sum + day.tripCount, 0);
 
   return {
     type: 'flex',
     altText: `司機週薪通知 ${payload.weekLabel}，合計 ${money(payload.totalFee)}`,
     contents: {
       type: 'bubble',
-      hero: {
+      header: {
         type: 'box',
         layout: 'vertical',
-        paddingAll: '16px',
-        backgroundColor: '#f97316',
+        paddingAll: '18px',
+        backgroundColor: '#111827',
         contents: [
-          { type: 'text', text: payload.siteName || '據點', size: 'sm', color: '#ffedd5' },
-          { type: 'text', text: '本週司機薪資', weight: 'bold', size: 'xl', color: '#ffffff', margin: 'sm' },
-          { type: 'text', text: payload.weekLabel, size: 'sm', color: '#ffedd5', margin: 'sm' },
-          { type: 'text', text: money(payload.totalFee), weight: 'bold', size: 'xxl', color: '#ffffff', margin: 'md' },
+          { type: 'text', text: payload.siteName || '據點', size: 'xs', color: '#fed7aa' },
+          { type: 'text', text: '週薪摘要', weight: 'bold', size: 'xl', color: '#ffffff', margin: 'sm' },
+          { type: 'text', text: payload.weekLabel, size: 'sm', color: '#d1d5db', margin: 'xs' },
         ],
       },
       body: {
         type: 'box',
         layout: 'vertical',
-        spacing: 'sm',
+        spacing: 'md',
         contents: [
-          payload.recipientName
-            ? { type: 'text', text: `司機：${payload.recipientName}`, size: 'sm', color: '#6b7280' }
-            : null,
-          rateNote
+          {
+            type: 'box',
+            layout: 'horizontal',
+            spacing: 'sm',
+            contents: [
+              buildSummaryMetricBox('總薪資', money(payload.totalFee), '#fff7ed', '#ea580c'),
+              buildSummaryMetricBox('總趟數', `${totalTripCount} 趟`, '#f9fafb', '#111827'),
+            ],
+          },
+          activeDays.length > 0
             ? {
                 type: 'box',
                 layout: 'vertical',
-                backgroundColor: '#fff7ed',
-                cornerRadius: '6px',
-                paddingAll: '8px',
-                margin: 'sm',
-                contents: [
-                  { type: 'text', text: rateNote, size: 'xs', color: '#c2410c', wrap: true },
-                ],
+                spacing: 'sm',
+                contents: activeDays.map((day) => buildWeeklyDaySummaryCard(day)),
               }
-            : null,
-          { type: 'separator', margin: 'sm' },
-          ...payload.days.map((day) => ({
-            type: 'box',
-            layout: 'vertical',
-            margin: 'sm',
-            contents: [
-              {
+            : {
                 type: 'box',
-                layout: 'baseline',
-                contents: [
-                  { type: 'text', text: day.weekdayLabel, size: 'sm', color: '#111827', flex: 2, weight: 'bold' },
-                  {
-                    type: 'text',
-                    text: day.tripCount === 0 ? '－' : `${money(day.fee)} / ${day.tripCount}趟`,
-                    size: 'sm',
-                    color: day.tripCount === 0 ? '#d1d5db' : '#f97316',
-                    align: 'end',
-                    flex: 4,
-                    weight: day.tripCount > 0 ? 'bold' : 'regular',
-                  },
-                ],
+                layout: 'vertical',
+                backgroundColor: '#f9fafb',
+                cornerRadius: '10px',
+                paddingAll: '12px',
+                contents: [{ type: 'text', text: '本週沒有接送紀錄', size: 'sm', color: '#6b7280', align: 'center' }],
               },
-              day.calcNote
-                ? {
-                    type: 'text',
-                    text: day.calcNote,
-                    size: 'xxs',
-                    color: '#9ca3af',
-                    align: 'end',
-                    margin: 'xs',
-                  }
-                : null,
-            ].filter(Boolean),
-          })),
+          {
+            type: 'text',
+            text: '如需逐筆核對，請點選下方「明細查詢 & 確認」。',
+            wrap: true,
+            size: 'xs',
+            color: '#6b7280',
+          },
         ].filter(Boolean),
       },
       footer: {
@@ -217,96 +206,287 @@ export function buildDriverWeeklyDetailMessages(payload: {
   rates?: DriverSalaryRates;
   confirmUrl: string;
   issueUrl: string;
+  detailUrl?: string;
 }) {
-  const rateNote =
-    payload.rates && payload.rates.perTrip > 0 && payload.rates.minDaily > 0
-      ? `費率：每趟 ${money(payload.rates.perTrip)}，每日保底 ${money(payload.rates.minDaily)}`
-      : null;
+  const dayGroups = buildDriverDetailDayGroups(payload.details, payload.days);
+  const totalTripCount = payload.days?.reduce((sum, day) => sum + day.tripCount, 0) ?? payload.details.length;
+  const bubbles = [
+    buildDriverDetailSummaryBubble({
+      weekLabel: payload.weekLabel,
+      totalFee: payload.totalFee,
+      totalTripCount,
+      confirmUrl: payload.confirmUrl,
+      issueUrl: payload.issueUrl,
+      detailUrl: payload.detailUrl,
+      hasDetails: payload.details.length > 0,
+    }),
+    ...dayGroups.map((group) => buildDriverDetailDayBubble(group)),
+  ];
 
-  const lines = [`【週薪明細】`, `週別：${payload.weekLabel}`];
-  if (rateNote) lines.push(rateNote);
-  lines.push(`本週合計：${money(payload.totalFee)}`, '');
-
-  if (payload.details.length === 0) {
-    lines.push('本週目前沒有接送紀錄。');
-  } else {
-    let currentDate = '';
-    payload.details.forEach((detail) => {
-      if (detail.date !== currentDate) {
-        currentDate = detail.date;
-        const daySummary = payload.days?.find((d) => d.date === detail.date);
-        if (daySummary) {
-          const salaryLine = daySummary.calcNote
-            ? `→ 日薪 ${money(daySummary.fee)}（${daySummary.calcNote}）`
-            : `→ 日薪 ${money(daySummary.fee)}`;
-          lines.push(`${detail.weekdayLabel} ${detail.date}  ${salaryLine}`);
-        } else {
-          lines.push(`${detail.weekdayLabel} ${detail.date}`);
-        }
-      }
-      lines.push(
-        `  ・${detail.directionLabel}${detail.elderName ? `｜${detail.elderName}` : ''}${
-          detail.notes ? `（${detail.notes}）` : ''
-        }`
-      );
-    });
-  }
-
+  const contents = bubbles.length === 1 ? bubbles[0] : { type: 'carousel', contents: bubbles };
   return [
-    { type: 'text', text: lines.join('\n').slice(0, 4900) },
     {
       type: 'flex',
-      altText: `週薪明細確認 ${payload.weekLabel}`,
-      contents: {
-        type: 'bubble',
-        body: {
-          type: 'box',
-          layout: 'vertical',
-          spacing: 'md',
-          contents: [
-            { type: 'text', text: '週薪明細確認', weight: 'bold', size: 'xl', color: '#111827' },
-            { type: 'text', text: payload.weekLabel, size: 'sm', color: '#6b7280' },
-            rateNote
-              ? {
-                  type: 'box',
-                  layout: 'vertical',
-                  backgroundColor: '#fff7ed',
-                  cornerRadius: '6px',
-                  paddingAll: '8px',
-                  contents: [{ type: 'text', text: rateNote, size: 'xs', color: '#c2410c', wrap: true }],
-                }
-              : null,
-            { type: 'text', text: `本週合計 ${money(payload.totalFee)}`, size: 'lg', weight: 'bold', color: '#ea580c' },
-            {
-              type: 'text',
-              text: '若內容正確請按「✅ 正確無誤」；若有問題請按「⚠️ 異常回報」。',
-              wrap: true,
-              size: 'sm',
-              color: '#4b5563',
-            },
-          ].filter(Boolean),
-        },
-        footer: {
-          type: 'box',
-          layout: 'vertical',
-          spacing: 'sm',
-          contents: [
-            {
-              type: 'button',
-              style: 'primary',
-              color: '#16a34a',
-              action: { type: 'uri', label: '✅ 正確無誤', uri: payload.confirmUrl },
-            },
-            {
-              type: 'button',
-              style: 'secondary',
-              action: { type: 'uri', label: '⚠️ 異常回報', uri: payload.issueUrl },
-            },
-          ],
-        },
-      },
+      altText: `週薪明細確認 ${payload.weekLabel}，${totalTripCount} 趟，合計 ${money(payload.totalFee)}`,
+      contents,
     },
   ];
+}
+
+function buildDriverDetailDayGroups(
+  details: DriverWeeklyTripDetail[],
+  days: DriverWeeklyDaySummary[] | undefined
+): DriverWeeklyDetailDayGroup[] {
+  const dayLookup = new Map((days ?? []).map((day) => [day.date, day]));
+  const groups = new Map<string, DriverWeeklyDetailDayGroup>();
+
+  details.forEach((detail) => {
+    const summary = dayLookup.get(detail.date);
+    const existing = groups.get(detail.date);
+    if (existing) {
+      existing.details.push(detail);
+      return;
+    }
+
+    groups.set(detail.date, {
+      date: detail.date,
+      weekdayLabel: summary?.weekdayLabel ?? detail.weekdayLabel,
+      fee: summary?.fee ?? 0,
+      tripCount: summary?.tripCount ?? 0,
+      calcNote: summary?.calcNote,
+      details: [detail],
+    });
+  });
+
+  return Array.from(groups.values())
+    .map((group) => ({
+      ...group,
+      fee: group.fee || group.details.reduce((sum, detail) => sum + detail.fee, 0),
+      tripCount: group.tripCount || group.details.length,
+    }))
+    .sort((a, b) => a.date.localeCompare(b.date));
+}
+
+function buildDriverDetailSummaryBubble(payload: {
+  weekLabel: string;
+  totalFee: number;
+  totalTripCount: number;
+  confirmUrl: string;
+  issueUrl: string;
+  detailUrl?: string;
+  hasDetails: boolean;
+}) {
+  return {
+    type: 'bubble',
+    header: {
+      type: 'box',
+      layout: 'vertical',
+      paddingAll: '16px',
+      backgroundColor: '#111827',
+      contents: [
+        { type: 'text', text: '週薪摘要', weight: 'bold', size: 'xl', color: '#ffffff' },
+        { type: 'text', text: payload.weekLabel, size: 'sm', color: '#d1d5db', margin: 'sm' },
+      ],
+    },
+    body: {
+      type: 'box',
+      layout: 'vertical',
+      spacing: 'md',
+      contents: [
+        {
+          type: 'box',
+          layout: 'horizontal',
+          spacing: 'sm',
+          contents: [
+            buildMetricBox('總趟數', `${payload.totalTripCount} 趟`),
+            buildMetricBox('總薪資', money(payload.totalFee)),
+          ],
+        },
+        {
+          type: 'text',
+          text: payload.hasDetails
+            ? '請左右滑動查看每日接送卡片，核對每日薪資、趟數與長者名單。'
+            : '本週目前沒有接送紀錄，請確認是否正確。',
+          wrap: true,
+          size: 'sm',
+          color: '#4b5563',
+        },
+      ].filter(Boolean),
+    },
+    footer: {
+      type: 'box',
+      layout: 'vertical',
+      spacing: 'sm',
+      contents: [
+        {
+          type: 'button',
+          style: 'primary',
+          color: '#16a34a',
+          action: { type: 'uri', label: '✅ 正確無誤', uri: payload.confirmUrl },
+        },
+        {
+          type: 'button',
+          style: 'secondary',
+          action: { type: 'uri', label: '⚠️ 異常回報', uri: payload.issueUrl },
+        },
+        payload.detailUrl
+          ? {
+              type: 'button',
+              style: 'link',
+              action: { type: 'uri', label: '開啟網頁完整明細', uri: payload.detailUrl },
+            }
+          : null,
+      ].filter(Boolean),
+    },
+  };
+}
+
+function buildDriverDetailDayBubble(group: DriverWeeklyDetailDayGroup) {
+  const visibleDetails = group.details.slice(0, MAX_TRIPS_PER_DAY_CARD);
+  const hiddenCount = group.details.length - visibleDetails.length;
+
+  return {
+    type: 'bubble',
+    header: {
+      type: 'box',
+      layout: 'vertical',
+      backgroundColor: '#fff7ed',
+      paddingAll: '16px',
+      contents: [
+        { type: 'text', text: `${group.weekdayLabel} ${group.date}`, weight: 'bold', size: 'lg', color: '#9a3412' },
+        {
+          type: 'box',
+          layout: 'baseline',
+          margin: 'sm',
+          contents: [
+            { type: 'text', text: `${group.tripCount} 趟`, size: 'sm', color: '#c2410c', flex: 2 },
+            { type: 'text', text: money(group.fee), size: 'xl', weight: 'bold', color: '#ea580c', align: 'end', flex: 3 },
+          ],
+        },
+      ].filter(Boolean),
+    },
+    body: {
+      type: 'box',
+      layout: 'vertical',
+      spacing: 'sm',
+      contents: [
+        ...visibleDetails.map((detail, index) => buildTripRow(detail, index)),
+        hiddenCount > 0
+          ? {
+              type: 'text',
+              text: `另有 ${hiddenCount} 趟，請開啟網頁完整明細核對。`,
+              size: 'xs',
+              color: '#9ca3af',
+              wrap: true,
+              margin: 'sm',
+            }
+          : null,
+      ].filter(Boolean),
+    },
+  };
+}
+
+function buildMetricBox(label: string, value: string) {
+  return {
+    type: 'box',
+    layout: 'vertical',
+    flex: 1,
+    backgroundColor: '#f9fafb',
+    cornerRadius: '10px',
+    paddingAll: '10px',
+    contents: [
+      { type: 'text', text: label, size: 'xs', color: '#6b7280' },
+      { type: 'text', text: value, size: 'lg', weight: 'bold', color: '#111827', margin: 'xs' },
+    ],
+  };
+}
+
+function buildSummaryMetricBox(label: string, value: string, backgroundColor: string, textColor: string) {
+  return {
+    type: 'box',
+    layout: 'vertical',
+    flex: 1,
+    backgroundColor,
+    cornerRadius: '12px',
+    paddingAll: '12px',
+    contents: [
+      { type: 'text', text: label, size: 'xs', color: '#6b7280' },
+      { type: 'text', text: value, size: 'lg', weight: 'bold', color: textColor, margin: 'xs' },
+    ],
+  };
+}
+
+function buildWeeklyDaySummaryCard(day: DriverWeeklyDaySummary) {
+  return {
+    type: 'box',
+    layout: 'horizontal',
+    backgroundColor: '#f9fafb',
+    cornerRadius: '10px',
+    paddingAll: '10px',
+    contents: [
+      {
+        type: 'box',
+        layout: 'vertical',
+        flex: 2,
+        contents: [
+          { type: 'text', text: day.weekdayLabel, size: 'sm', weight: 'bold', color: '#111827' },
+          { type: 'text', text: day.date, size: 'xxs', color: '#9ca3af', margin: 'xs' },
+        ],
+      },
+      {
+        type: 'box',
+        layout: 'vertical',
+        flex: 3,
+        contents: [
+          { type: 'text', text: money(day.fee), size: 'md', weight: 'bold', color: '#ea580c', align: 'end' },
+          { type: 'text', text: `${day.tripCount} 趟`, size: 'xs', color: '#6b7280', align: 'end', margin: 'xs' },
+        ],
+      },
+    ],
+  };
+}
+
+function buildTripRow(detail: DriverWeeklyTripDetail, index: number) {
+  const note = getDriverFacingTripNote(detail.notes);
+
+  return {
+    type: 'box',
+    layout: 'horizontal',
+    spacing: 'sm',
+    contents: [
+      {
+        type: 'text',
+        text: `${index + 1}.`,
+        size: 'xs',
+        color: '#9ca3af',
+        flex: 0,
+      },
+      {
+        type: 'box',
+        layout: 'vertical',
+        flex: 1,
+        contents: [
+          {
+            type: 'text',
+            text: `${detail.directionLabel}${detail.elderName ? `｜${detail.elderName}` : ''}`,
+            size: 'sm',
+            color: '#111827',
+            weight: 'bold',
+            wrap: true,
+          },
+          note
+            ? { type: 'text', text: note, size: 'xxs', color: '#6b7280', margin: 'xs', wrap: true }
+            : null,
+        ].filter(Boolean),
+      },
+    ],
+  };
+}
+
+export function getDriverFacingTripNote(note: string | null | undefined) {
+  const trimmed = note?.trim();
+  if (!trimmed || trimmed === QUICK_AUTO_DRIVER_NOTE) return null;
+  return trimmed;
 }
 
 function money(value: number) {

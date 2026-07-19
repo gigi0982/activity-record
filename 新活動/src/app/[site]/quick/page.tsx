@@ -6,16 +6,21 @@ import {
   PM_LABEL,
   QUICK_AUTO_CREATED_BY,
   QUICK_AUTO_DRIVER_NOTE,
+  buildQuickRegistrationRows,
+  buildQuickSlotStatusMap,
+  getQuickMealSourceLabels,
   type QuickSlotStatus,
-  getQuickParticipantStatus,
-  hasQuickMarker,
   isQuickElderTransportTrip,
 } from '@/lib/quick-registration';
 import { calculateBd03Usage, BD03_TRANSPORT_UNIT_FEE } from '@/lib/transport-billing';
 import { formatDate, getMonthRange, todayTW } from '@/lib/utils';
 import { SubmitButton } from '@/components/SubmitButton';
+import { QuickDateNavigator } from './QuickDateNavigator';
 import { QuickRegistrationRows, type QuickRegistrationRow } from './QuickRegistrationRows';
 import { saveQuickAttendance } from './actions';
+
+export const dynamic = 'force-dynamic';
+export const revalidate = 0;
 
 function parseDateInput(dateText: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dateText)) return null;
@@ -47,6 +52,7 @@ export default async function QuickPage({
   const queryDate = selectedDateValue || parseDateInput(selectedDate);
   if (!queryDate) throw new Error('日期格式錯誤');
   const monthRange = getMonthRange(selectedDate.slice(0, 7));
+  const mealSourceLabels = getQuickMealSourceLabels(siteId);
 
   const [elders, activities, driverTrips, monthlyDriverTrips, autoFinanceRecords] = await Promise.all([
     prisma.elder.findMany({
@@ -64,6 +70,7 @@ export default async function QuickPage({
     prisma.activity.findMany({
       where: { siteId, date: queryDate, time: { in: [AM_LABEL, PM_LABEL] } },
       include: { participants: { select: { elderId: true, notes: true } } },
+      orderBy: { createdAt: 'desc' },
     }),
     prisma.driverTrip.findMany({
       where: {
@@ -92,110 +99,48 @@ export default async function QuickPage({
     }),
   ]);
 
-  const amStatuses = buildSlotStatusMap(activities, AM_LABEL);
-  const pmStatuses = buildSlotStatusMap(activities, PM_LABEL);
+  const amActivity =
+    activities.find((activity) => activity.time === AM_LABEL && activity.createdBy === QUICK_AUTO_CREATED_BY) ??
+    activities.find((activity) => activity.time === AM_LABEL);
+  const pmActivity =
+    activities.find((activity) => activity.time === PM_LABEL && activity.createdBy === QUICK_AUTO_CREATED_BY) ??
+    activities.find((activity) => activity.time === PM_LABEL);
+  const amStatuses = buildQuickSlotStatusMap(activities, AM_LABEL);
+  const pmStatuses = buildQuickSlotStatusMap(activities, PM_LABEL);
   const amAttendees = new Set(amStatuses.keys());
   const pmAttendees = new Set(pmStatuses.keys());
   const nonBillingCount =
     countStatuses(amStatuses, 'unpaid') +
-    countStatuses(amStatuses, 'pending') +
-    countStatuses(pmStatuses, 'unpaid') +
-    countStatuses(pmStatuses, 'pending');
-  const pickupElders = new Set(
-    driverTrips
-      .filter(
-        (trip) =>
-          trip.direction === 'pickup' &&
-          trip.elderId &&
-          (hasQuickMarker(trip.notes, trip.elderId, 'pickup') ||
-            (!trip.notes?.includes('[quick:') && !trip.notes?.includes('外傭')))
-      )
-      .map((trip) => trip.elderId as string)
+    countStatuses(pmStatuses, 'unpaid');
+  const baseMonthlyBd03Trips = countMonthlyBd03Trips(monthlyDriverTrips, selectedDate);
+  const baseBd03UsedByElderId = new Map(
+    elders.map((elder) => [
+      elder.id,
+      calculateBd03Usage(baseMonthlyBd03Trips.get(elder.id) ?? 0, BD03_TRANSPORT_UNIT_FEE),
+    ])
   );
-  const dropoffElders = new Set(
-    driverTrips
-      .filter(
-        (trip) =>
-          trip.direction === 'dropoff' &&
-          trip.elderId &&
-          (hasQuickMarker(trip.notes, trip.elderId, 'dropoff') ||
-            (!trip.notes?.includes('[quick:') && !trip.notes?.includes('外傭')))
-      )
-      .map((trip) => trip.elderId as string)
-  );
+  const quickRows: QuickRegistrationRow[] = buildQuickRegistrationRows({
+    elders: elders.map((elder) => ({
+      ...elder,
+      bd03Quota: elder.bd03Quota === null ? null : Number(elder.bd03Quota),
+    })),
+    activities,
+    driverTrips,
+    autoFinanceRecords,
+    baseBd03UsedByElderId,
+  });
+  const pickupElders = new Set(quickRows.filter((row) => row.defaultPickup).map((row) => row.id));
+  const dropoffElders = new Set(quickRows.filter((row) => row.defaultDropoff).map((row) => row.id));
   const caregiverPickupElders = new Set(
-    driverTrips
-      .filter(
-        (trip) =>
-          trip.direction === 'pickup' &&
-          trip.elderId &&
-          hasQuickMarker(trip.notes, trip.elderId, 'caregiverPickup')
-      )
-      .map((trip) => trip.elderId as string)
+    quickRows.filter((row) => row.defaultCaregiverPickup).map((row) => row.id)
   );
   const caregiverDropoffElders = new Set(
-    driverTrips
-      .filter(
-        (trip) =>
-          trip.direction === 'dropoff' &&
-          trip.elderId &&
-          hasQuickMarker(trip.notes, trip.elderId, 'caregiverDropoff')
-      )
-      .map((trip) => trip.elderId as string)
+    quickRows.filter((row) => row.defaultCaregiverDropoff).map((row) => row.id)
   );
-  const mealElders = new Set(
-    elders
-      .filter((elder) =>
-        autoFinanceRecords.some((record) => hasQuickMarker(record.description, elder.id, 'meal'))
-      )
-      .map((elder) => elder.id)
-  );
+  const mealElders = new Set(quickRows.filter((row) => row.defaultMeal).map((row) => row.id));
   const caregiverMealElders = new Set(
-    elders
-      .filter((elder) =>
-        autoFinanceRecords.some((record) =>
-          hasQuickMarker(record.description, elder.id, 'caregiverMeal')
-        )
-      )
-      .map((elder) => elder.id)
+    quickRows.filter((row) => row.defaultCaregiverMeal).map((row) => row.id)
   );
-  const selfAMElders = new Set(
-    elders
-      .filter((elder) =>
-        autoFinanceRecords.some((record) => hasQuickMarker(record.description, elder.id, 'selfAM'))
-      )
-      .map((elder) => elder.id)
-  );
-  const selfPMElders = new Set(
-    elders
-      .filter((elder) =>
-        autoFinanceRecords.some((record) => hasQuickMarker(record.description, elder.id, 'selfPM'))
-      )
-      .map((elder) => elder.id)
-  );
-  const baseMonthlyBd03Trips = countMonthlyBd03Trips(monthlyDriverTrips, selectedDate);
-  const quickRows: QuickRegistrationRow[] = elders.map((elder) => ({
-    id: elder.id,
-    name: elder.name,
-    isSelfFunded: elder.isSelfFunded,
-    isForeign: elder.isForeign,
-    welfareStatus: elder.welfareStatus,
-    bd03Quota: elder.bd03Quota === null ? null : Number(elder.bd03Quota),
-    baseBd03Used: calculateBd03Usage(
-      baseMonthlyBd03Trips.get(elder.id) ?? 0,
-      BD03_TRANSPORT_UNIT_FEE
-    ),
-    defaultAmStatus: amStatuses.get(elder.id) ?? '',
-    defaultPmStatus: pmStatuses.get(elder.id) ?? '',
-    defaultPickup: pickupElders.has(elder.id),
-    defaultDropoff: dropoffElders.has(elder.id),
-    defaultCaregiverPickup: caregiverPickupElders.has(elder.id),
-    defaultCaregiverDropoff: caregiverDropoffElders.has(elder.id),
-    defaultMeal: mealElders.has(elder.id),
-    defaultCaregiverMeal: caregiverMealElders.has(elder.id),
-    defaultSelfAM: selfAMElders.has(elder.id),
-    defaultSelfPM: selfPMElders.has(elder.id),
-  }));
 
   async function action(formData: FormData) {
     'use server';
@@ -203,7 +148,7 @@ export default async function QuickPage({
   }
 
   return (
-    <div className="safe-area-x mx-auto max-w-[1500px] py-3 pb-24">
+    <div className="safe-area-x mx-auto max-w-[1500px] py-2 pb-24">
       <Link
         href={`/${siteId}`}
         className="mb-3 inline-flex items-center gap-1 text-sm text-gray-600 hover:text-gray-800"
@@ -220,51 +165,45 @@ export default async function QuickPage({
       )}
 
       <form action={action} className="space-y-3">
-        <section className="sticky top-0 z-30 rounded-2xl border border-blue-100 bg-white/95 p-3 shadow-md shadow-blue-100/50 backdrop-blur">
-          <div className="flex flex-col gap-3 xl:flex-row xl:items-end">
-            <div className="rounded-xl bg-blue-600 px-4 py-3 text-white xl:w-64">
+        <section className="sticky top-0 z-30 rounded-2xl border border-blue-100 bg-white/95 p-2 shadow-md shadow-blue-100/50 backdrop-blur">
+          <div className="flex flex-col gap-2 xl:flex-row xl:items-end">
+            <div className="rounded-xl bg-blue-600 px-4 py-2.5 text-white xl:w-56">
               <div className="text-sm font-medium opacity-90">{selectedDate}</div>
-              <h1 className="mt-1 flex items-center gap-2 text-2xl font-bold">
-                <Zap className="h-6 w-6" />
+              <h1 className="mt-0.5 flex items-center gap-2 text-xl font-bold">
+                <Zap className="h-5 w-5" />
                 快速登打
               </h1>
             </div>
 
             <label className="block flex-1">
               <span className="mb-1 block text-sm font-bold text-gray-700">日期</span>
-              <input
-                type="date"
-                name="date"
-                defaultValue={selectedDate}
-                required
-                className="w-full rounded-xl border border-gray-300 px-4 py-3 text-lg font-semibold"
-              />
+              <QuickDateNavigator siteId={siteId} selectedDate={selectedDate} />
             </label>
             <label className="block flex-1">
               <span className="mb-1 block text-sm font-bold text-gray-700">上午活動主題</span>
               <input
                 name="topicAM"
-                defaultValue="快速活動"
-                className="w-full rounded-xl border border-gray-300 px-4 py-3 text-lg font-semibold"
+                defaultValue={amActivity?.topic || '快速活動'}
+                className="w-full rounded-xl border border-gray-300 px-4 py-2.5 text-base font-semibold"
               />
             </label>
             <label className="block flex-1">
               <span className="mb-1 block text-sm font-bold text-gray-700">下午活動主題</span>
               <input
                 name="topicPM"
-                defaultValue="快速活動"
-                className="w-full rounded-xl border border-gray-300 px-4 py-3 text-lg font-semibold"
+                defaultValue={pmActivity?.topic || '快速活動'}
+                className="w-full rounded-xl border border-gray-300 px-4 py-2.5 text-base font-semibold"
               />
             </label>
             <SubmitButton
               pendingText="同步中…"
-              className="hidden min-h-14 rounded-xl bg-emerald-600 px-6 text-lg font-bold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-70 xl:inline-flex xl:items-center xl:justify-center"
+              className="hidden min-h-12 rounded-xl bg-emerald-600 px-6 text-lg font-bold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-70 xl:inline-flex xl:items-center xl:justify-center"
             >
               ✓ 儲存同步
             </SubmitButton>
           </div>
 
-          <div className="mt-3 grid grid-cols-3 gap-2 lg:grid-cols-6">
+          <div className="mt-2 grid grid-cols-3 gap-2 lg:grid-cols-6">
             <QuickStat label="上午" value={`${amAttendees.size} 人`} color="green" />
             <QuickStat label="下午" value={`${pmAttendees.size} 人`} color="emerald" />
             <QuickStat label="長者車" value={`${pickupElders.size + dropoffElders.size} 趟`} color="blue" />
@@ -274,31 +213,34 @@ export default async function QuickPage({
               color="purple"
             />
             <QuickStat label="用餐" value={`${mealElders.size + caregiverMealElders.size} 份`} color="orange" />
-            <QuickStat label="欠卡/暫存" value={`${nonBillingCount} 人次`} color="amber" />
+            <QuickStat label="欠卡" value={`${nonBillingCount} 人次`} color="amber" />
           </div>
 
-          <details className="mt-2 rounded-xl border border-amber-100 bg-amber-50 px-4 py-2 text-base text-amber-800">
+          <details className="mt-2 rounded-xl border border-amber-100 bg-amber-50 px-4 py-1.5 text-sm text-amber-800">
             <summary className="cursor-pointer font-bold">登記提醒與連動規則</summary>
             <p className="mt-2">
               「實到」會更新活動參與者並可產生餐費、自費活動費、交通自付額、外傭費用與駕駛薪資；
-              「欠卡 / 暫存」只帶入活動紀錄，不產生任何收費或車趟薪資。
+              「欠卡」只帶入活動紀錄，不產生任何收費或車趟薪資。
+            </p>
+            <p className="mt-2">
+              長者餐與外傭餐可分開選便當來源；若實際採購是不同店家或不同單價，請到支出登記拆成不同筆「便當餐費」。
             </p>
           </details>
         </section>
 
         <section className="overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 px-4 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 px-4 py-2.5">
             <div>
               <h2 className="text-xl font-bold text-gray-900">長者登記清單</h2>
-              <p className="text-sm text-gray-500">表格可左右與上下捲動；姓名與 BD03 欄會固定，方便連續登打。</p>
+              <p className="text-sm text-gray-500">已放大可視登打區，不必縮小網頁；姓名與 BD03 欄會固定，方便連續登打。</p>
             </div>
-            <div className="rounded-full bg-gray-100 px-3 py-1 text-sm font-semibold text-gray-600">
+            <div className="rounded-full bg-blue-50 px-3 py-1 text-sm font-semibold text-blue-700">
               共 {quickRows.length} 位
             </div>
           </div>
-          <div className="overflow-auto lg:max-h-[calc(100vh-330px)]">
-            <div className="min-w-[1180px]">
-              <QuickRegistrationRows elders={quickRows} />
+          <div className="min-h-[420px] overflow-auto max-h-[70dvh] lg:max-h-[calc(100dvh-250px)]">
+            <div className="min-w-[1136px]">
+              <QuickRegistrationRows key={selectedDate} elders={quickRows} mealSourceLabels={mealSourceLabels} />
             </div>
           </div>
         </section>
@@ -333,28 +275,11 @@ function QuickStat({
   }[color];
 
   return (
-    <div className="rounded-xl border border-gray-100 bg-gray-50 p-2 text-center">
-      <div className="text-sm font-bold text-gray-500">{label}</div>
-      <div className={`text-xl font-black leading-7 ${colorClass}`}>{value}</div>
+    <div className="rounded-xl border border-gray-100 bg-gray-50 p-1.5 text-center">
+      <div className="text-xs font-bold text-gray-500">{label}</div>
+      <div className={`text-lg font-black leading-6 ${colorClass}`}>{value}</div>
     </div>
   );
-}
-
-function buildSlotStatusMap(
-  activities: {
-    time: string | null;
-    participants: { elderId: string; notes: string | null }[];
-  }[],
-  time: string
-) {
-  const statuses = new Map<string, QuickSlotStatus>();
-  for (const activity of activities) {
-    if (activity.time !== time) continue;
-    for (const participant of activity.participants) {
-      statuses.set(participant.elderId, getQuickParticipantStatus(participant.notes) ?? 'regular');
-    }
-  }
-  return statuses;
 }
 
 function countStatuses(statuses: Map<string, QuickSlotStatus>, target: QuickSlotStatus) {

@@ -1,21 +1,31 @@
 import { formatDateInput, parseDateInput, startOfUtcDay } from './date-utils';
 
-export type CareVisitRecord = {
+export type SoftDeletedRecordFields = {
+  id?: string;
+  deletedAt?: string;
+  deletedBy?: string;
+  deletedByName?: string;
+  deleteReason?: string;
+};
+
+export type CareVisitRecord = SoftDeletedRecordFields & {
   visitedAt: string;
   note: string;
 };
 
-export type SatisfactionSurveyRecord = {
+export type SatisfactionSurveyRecord = SoftDeletedRecordFields & {
   surveyedAt: string;
   score: number;
   note: string;
 };
 
-export type CaregiverBurdenScaleRecord = {
+export type CaregiverBurdenScaleRecord = SoftDeletedRecordFields & {
   assessedAt: string;
   score: number;
   note: string;
 };
+
+export type SoftDeleteNormalizeOptions = { includeDeleted?: boolean };
 
 export const CARE_VISIT_NOTE_EXAMPLES = [
   '最近天氣變化大，至據點上課請多準備外套。',
@@ -44,48 +54,65 @@ function asRecord(value: unknown) {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 }
 
-export function normalizeCareVisitRecords(value: unknown): CareVisitRecord[] {
+function readSoftDeleteFields(record: Record<string, unknown>): SoftDeletedRecordFields {
+  return {
+    id: typeof record.id === 'string' ? record.id : undefined,
+    deletedAt: typeof record.deletedAt === 'string' ? record.deletedAt : undefined,
+    deletedBy: typeof record.deletedBy === 'string' ? record.deletedBy : undefined,
+    deletedByName: typeof record.deletedByName === 'string' ? record.deletedByName : undefined,
+    deleteReason: typeof record.deleteReason === 'string' ? record.deleteReason : undefined,
+  };
+}
+
+function includeRecord(record: SoftDeletedRecordFields, options: SoftDeleteNormalizeOptions) {
+  return !record.deletedAt || Boolean(options.includeDeleted);
+}
+
+export function normalizeCareVisitRecords(value: unknown, options: SoftDeleteNormalizeOptions = {}): CareVisitRecord[] {
   if (!Array.isArray(value)) return [];
 
   const rows = value.flatMap((item) => {
     const record = asRecord(item);
     if (!record) return [];
+    const softDeleteFields = readSoftDeleteFields(record);
     const visitedAt = typeof record.visitedAt === 'string' ? record.visitedAt : '';
     const note = typeof record.note === 'string' ? record.note : '';
-    if (!visitedAt) return [];
-    return [{ visitedAt, note }];
+    if (!visitedAt || !includeRecord(softDeleteFields, options)) return [];
+    return [{ ...softDeleteFields, visitedAt, note }];
   });
 
   return [...rows].sort((a, b) => b.visitedAt.localeCompare(a.visitedAt));
 }
 
-export function normalizeSatisfactionSurveyRecords(value: unknown): SatisfactionSurveyRecord[] {
+export function normalizeSatisfactionSurveyRecords(value: unknown, options: SoftDeleteNormalizeOptions = {}): SatisfactionSurveyRecord[] {
   if (!Array.isArray(value)) return [];
 
   const rows = value.flatMap((item) => {
     const record = asRecord(item);
     if (!record) return [];
+    const softDeleteFields = readSoftDeleteFields(record);
     const surveyedAt = typeof record.surveyedAt === 'string' ? record.surveyedAt : '';
     const score = typeof record.score === 'number' ? record.score : null;
     const note = typeof record.note === 'string' ? record.note : '';
-    if (!surveyedAt || score === null) return [];
-    return [{ surveyedAt, score, note }];
+    if (!surveyedAt || score === null || !includeRecord(softDeleteFields, options)) return [];
+    return [{ ...softDeleteFields, surveyedAt, score, note }];
   });
 
   return [...rows].sort((a, b) => b.surveyedAt.localeCompare(a.surveyedAt));
 }
 
-export function normalizeCaregiverBurdenScaleRecords(value: unknown): CaregiverBurdenScaleRecord[] {
+export function normalizeCaregiverBurdenScaleRecords(value: unknown, options: SoftDeleteNormalizeOptions = {}): CaregiverBurdenScaleRecord[] {
   if (!Array.isArray(value)) return [];
 
   const rows = value.flatMap((item) => {
     const record = asRecord(item);
     if (!record) return [];
+    const softDeleteFields = readSoftDeleteFields(record);
     const assessedAt = typeof record.assessedAt === 'string' ? record.assessedAt : '';
     const score = typeof record.score === 'number' ? record.score : null;
     const note = typeof record.note === 'string' ? record.note : '';
-    if (!assessedAt || score === null) return [];
-    return [{ assessedAt, score, note }];
+    if (!assessedAt || score === null || !includeRecord(softDeleteFields, options)) return [];
+    return [{ ...softDeleteFields, assessedAt, score, note }];
   });
 
   return [...rows].sort((a, b) => b.assessedAt.localeCompare(a.assessedAt));

@@ -1,14 +1,23 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import type { QuickSlotStatus } from '@/lib/quick-registration';
+import {
+  countQuickBillableTransportTrips,
+  shouldCreateQuickTransportTrips,
+  type QuickMealSourceLabels,
+  type QuickMealSource,
+  type QuickSlotStatus,
+} from '@/lib/quick-registration';
 import {
   BD03_TRANSPORT_UNIT_FEE,
-  calculateBd03Usage,
+  calculateBd03QuotaUsage,
+  calculateBd03RemainingQuota,
+  calculateTransportChargeTotal,
   calculateTransportCopay,
   formatCurrency,
   getWelfareCopayRate,
   getWelfareStatusLabel,
+  isBd03OverQuota,
 } from '@/lib/transport-billing';
 
 export type QuickRegistrationRow = {
@@ -29,6 +38,8 @@ export type QuickRegistrationRow = {
   defaultCaregiverMeal: boolean;
   defaultSelfAM: boolean;
   defaultSelfPM: boolean;
+  defaultElderMealSource: QuickMealSource;
+  defaultCaregiverMealSource: QuickMealSource;
 };
 
 type RowState = {
@@ -42,43 +53,63 @@ type RowState = {
   caregiverMeal: boolean;
   selfAM: boolean;
   selfPM: boolean;
+  elderMealSource: QuickMealSource;
+  caregiverMealSource: QuickMealSource;
 };
 
-const GRID_COLUMNS = '176px 196px repeat(2,104px) repeat(6,60px)';
+const GRID_COLUMNS = '160px 180px repeat(2,96px) repeat(6,54px) repeat(2,140px)';
 
-export function QuickRegistrationRows({ elders }: { elders: QuickRegistrationRow[] }) {
-  const [rows, setRows] = useState<Record<string, RowState>>(() =>
-    Object.fromEntries(
-      elders.map((elder) => [
-        elder.id,
-        {
-          amStatus: elder.defaultAmStatus,
-          pmStatus: elder.defaultPmStatus,
-          pickup: elder.defaultPickup,
-          dropoff: elder.defaultDropoff,
-          caregiverPickup: elder.defaultCaregiverPickup,
-          caregiverDropoff: elder.defaultCaregiverDropoff,
-          meal: elder.defaultMeal,
-          caregiverMeal: elder.defaultCaregiverMeal,
-          selfAM: elder.defaultSelfAM,
-          selfPM: elder.defaultSelfPM,
-        },
-      ])
-    )
-  );
+export function QuickRegistrationRows({
+  elders,
+  mealSourceLabels,
+}: {
+  elders: QuickRegistrationRow[];
+  mealSourceLabels: QuickMealSourceLabels;
+}) {
+  const [rows, setRows] = useState<Record<string, RowState>>(() => buildInitialRows(elders));
 
   const quotaSummary = useMemo(
     () =>
       elders.map((elder) => {
         const row = rows[elder.id];
-        const plannedTrips =
-          (row?.amStatus === 'regular' && row.pickup ? 1 : 0) +
-          (row?.pmStatus === 'regular' && row.dropoff ? 1 : 0);
-        const plannedUsage = calculateBd03Usage(plannedTrips, BD03_TRANSPORT_UNIT_FEE);
-        const usedAfter = elder.baseBd03Used + plannedUsage;
-        const remaining = elder.bd03Quota === null ? null : elder.bd03Quota - usedAfter;
+        const plannedTrips = row
+          ? countQuickBillableTransportTrips(
+              shouldCreateQuickTransportTrips({
+                amStatus: row.amStatus,
+                pmStatus: row.pmStatus,
+                pickup: row.pickup,
+                dropoff: row.dropoff,
+                caregiverPickup: false,
+                caregiverDropoff: false,
+              })
+            )
+          : 0;
+        const baseTripCount = elder.baseBd03Used / BD03_TRANSPORT_UNIT_FEE;
+        const tripCountAfter = baseTripCount + plannedTrips;
+        const usedAfter = calculateBd03QuotaUsage(
+          elder.bd03Quota,
+          tripCountAfter,
+          BD03_TRANSPORT_UNIT_FEE
+        );
+        const remaining = calculateBd03RemainingQuota(
+          elder.bd03Quota,
+          tripCountAfter,
+          BD03_TRANSPORT_UNIT_FEE
+        );
         const copay = calculateTransportCopay(elder.welfareStatus, BD03_TRANSPORT_UNIT_FEE);
-        return { elderId: elder.id, plannedTrips, plannedUsage, usedAfter, remaining, copay };
+        const plannedCharge = calculateTransportChargeTotal(
+          elder.welfareStatus,
+          elder.bd03Quota,
+          plannedTrips,
+          baseTripCount,
+          BD03_TRANSPORT_UNIT_FEE
+        );
+        const isOverQuota = isBd03OverQuota(
+          elder.bd03Quota,
+          tripCountAfter,
+          BD03_TRANSPORT_UNIT_FEE
+        );
+        return { elderId: elder.id, plannedTrips, usedAfter, remaining, copay, plannedCharge, isOverQuota };
       }),
     [elders, rows]
   );
@@ -102,33 +133,35 @@ export function QuickRegistrationRows({ elders }: { elders: QuickRegistrationRow
         className="sticky top-0 z-20 grid border-b border-gray-200 bg-slate-100 text-center text-sm font-bold text-gray-600 shadow-sm"
         style={{ gridTemplateColumns: GRID_COLUMNS }}
       >
-        <div className="sticky left-0 z-30 bg-slate-100 px-3 py-3 text-left">姓名</div>
-        <div className="sticky left-[176px] z-30 bg-slate-100 px-3 py-3 text-left text-indigo-700">BD03 額度</div>
-        <div className="px-1 py-3 text-green-700">上午狀態</div>
-        <div className="px-1 py-3 text-green-600">下午狀態</div>
-        <div className="px-1 py-3 text-blue-600">長來</div>
-        <div className="px-1 py-3 text-purple-600">長回</div>
-        <div className="px-1 py-3 text-sky-600">外來</div>
-        <div className="px-1 py-3 text-indigo-600">外回</div>
-        <div className="px-1 py-3 text-orange-600">午餐</div>
-        <div className="px-1 py-3 text-amber-600">外餐</div>
+        <div className="sticky left-0 z-30 bg-slate-100 px-3 py-2 text-left">姓名</div>
+        <div className="sticky left-40 z-30 bg-slate-100 px-3 py-2 text-left text-indigo-700">BD03 額度</div>
+        <div className="px-1 py-2 text-green-700">上午狀態</div>
+        <div className="px-1 py-2 text-green-600">下午狀態</div>
+        <div className="px-1 py-2 text-blue-600">長來</div>
+        <div className="px-1 py-2 text-purple-600">長回</div>
+        <div className="px-1 py-2 text-sky-600">外來</div>
+        <div className="px-1 py-2 text-indigo-600">外回</div>
+        <div className="px-1 py-2 text-orange-600">午餐</div>
+        <div className="px-1 py-2 text-amber-600">外餐</div>
+        <div className="px-1 py-2 text-teal-700">長餐廠商</div>
+        <div className="px-1 py-2 text-cyan-700">外餐廠商</div>
       </div>
       <div className="divide-y divide-gray-100">
         {elders.map((elder) => {
           const row = rows[elder.id] ?? getInitialRowState(elder);
           const quota = quotaByElderId.get(elder.id);
-          const isOverQuota = quota?.remaining !== null && quota !== undefined && quota.remaining < 0;
+          const isOverQuota = quota?.isOverQuota ?? false;
           const stickyCellBg = isOverQuota ? 'bg-red-50' : 'bg-white group-hover:bg-blue-50';
           return (
             <div
               key={elder.id}
-              className={`group grid min-h-[64px] items-center text-center text-base ${
+              className={`group grid min-h-14 items-center text-center text-base ${
                 isOverQuota ? 'bg-red-50' : 'bg-white hover:bg-blue-50/70'
               }`}
               style={{ gridTemplateColumns: GRID_COLUMNS }}
             >
-              <div className={`sticky left-0 z-10 h-full border-r border-gray-100 px-3 py-2 text-left ${stickyCellBg}`}>
-                <div className="flex items-center gap-1.5 text-lg font-bold leading-7 text-gray-900">
+              <div className={`sticky left-0 z-10 h-full border-r border-gray-100 px-3 py-1.5 text-left ${stickyCellBg}`}>
+                <div className="flex min-h-11 items-center gap-1.5 text-lg font-bold leading-6 text-gray-900">
                   {elder.name}
                   {elder.isSelfFunded && (
                     <span className="rounded bg-amber-100 px-1.5 py-0.5 text-xs font-bold text-amber-700">自費</span>
@@ -138,7 +171,7 @@ export function QuickRegistrationRows({ elders }: { elders: QuickRegistrationRow
                   )}
                 </div>
               </div>
-              <div className={`sticky left-[176px] z-10 h-full border-r border-gray-100 px-3 py-2 ${stickyCellBg}`}>
+              <div className={`sticky left-40 z-10 h-full border-r border-gray-100 px-3 py-1.5 ${stickyCellBg}`}>
                 <Bd03Summary elder={elder} quota={quota} isOverQuota={isOverQuota} />
               </div>
               <QuickSlotSelect
@@ -203,6 +236,26 @@ export function QuickRegistrationRows({ elders }: { elders: QuickRegistrationRow
                 checked={row.caregiverMeal}
                 onChange={(caregiverMeal) => updateRow(elder.id, { caregiverMeal })}
               />
+              <QuickMealSourceSelect
+                fieldName="mealSource"
+                elderId={elder.id}
+                elderName={elder.name}
+                mealSourceLabels={mealSourceLabels}
+                source={row.elderMealSource}
+                hasSelectedMeal={row.meal}
+                helperText="長者餐來源"
+                onChange={(elderMealSource) => updateRow(elder.id, { elderMealSource })}
+              />
+              <QuickMealSourceSelect
+                fieldName="caregiverMealSource"
+                elderId={elder.id}
+                elderName={elder.name}
+                mealSourceLabels={mealSourceLabels}
+                source={row.caregiverMealSource}
+                hasSelectedMeal={row.caregiverMeal}
+                helperText="外傭餐來源"
+                onChange={(caregiverMealSource) => updateRow(elder.id, { caregiverMealSource })}
+              />
             </div>
           );
         })}
@@ -211,10 +264,14 @@ export function QuickRegistrationRows({ elders }: { elders: QuickRegistrationRow
   );
 }
 
+function buildInitialRows(elders: QuickRegistrationRow[]) {
+  return Object.fromEntries(elders.map((elder) => [elder.id, getInitialRowState(elder)]));
+}
+
 function getInitialRowState(elder: QuickRegistrationRow | undefined): RowState {
   return {
-    amStatus: elder?.defaultAmStatus ?? '',
-    pmStatus: elder?.defaultPmStatus ?? '',
+    amStatus: normalizeSelectableSlotStatus(elder?.defaultAmStatus),
+    pmStatus: normalizeSelectableSlotStatus(elder?.defaultPmStatus),
     pickup: elder?.defaultPickup ?? false,
     dropoff: elder?.defaultDropoff ?? false,
     caregiverPickup: elder?.defaultCaregiverPickup ?? false,
@@ -223,7 +280,13 @@ function getInitialRowState(elder: QuickRegistrationRow | undefined): RowState {
     caregiverMeal: elder?.defaultCaregiverMeal ?? false,
     selfAM: elder?.defaultSelfAM ?? false,
     selfPM: elder?.defaultSelfPM ?? false,
+    elderMealSource: elder?.defaultElderMealSource ?? '',
+    caregiverMealSource: elder?.defaultCaregiverMealSource ?? '',
   };
+}
+
+function normalizeSelectableSlotStatus(status: QuickSlotStatus | '' | undefined) {
+  return status === 'pending' ? '' : status ?? '';
 }
 
 function Bd03Summary({
@@ -235,10 +298,11 @@ function Bd03Summary({
   quota:
     | {
         plannedTrips: number;
-        plannedUsage: number;
         usedAfter: number;
         remaining: number | null;
         copay: number;
+        plannedCharge: number;
+        isOverQuota: boolean;
       }
     | undefined;
   isOverQuota: boolean;
@@ -246,21 +310,23 @@ function Bd03Summary({
   const copayRate = Math.round(getWelfareCopayRate(elder.welfareStatus) * 100);
   return (
     <div className="text-left text-sm leading-5">
-      <div className="font-bold text-gray-700">
+      <div className="truncate font-bold text-gray-700">
         {getWelfareStatusLabel(elder.welfareStatus)} {copayRate}%
-        <span className="ml-1 font-semibold text-gray-500">自付 {formatCurrency(quota?.copay ?? 0)}/趟</span>
+        <span className="ml-1 font-semibold text-gray-500">
+          額度內 {formatCurrency(quota?.copay ?? 0)}/趟，超額 {formatCurrency(BD03_TRANSPORT_UNIT_FEE)}/趟
+        </span>
       </div>
       {elder.bd03Quota === null ? (
-        <div className="text-amber-600">未設定額度</div>
+        <div className="font-medium text-amber-600">
+          未設定額度｜本次 {quota?.plannedTrips ?? 0} 趟｜應收 {formatCurrency(quota?.plannedCharge ?? 0)}
+        </div>
       ) : (
-        <div className={isOverQuota ? 'font-semibold text-red-600' : 'text-emerald-700'}>
+        <div className={isOverQuota ? 'font-semibold text-red-600' : 'font-medium text-emerald-700'}>
           剩 {formatCurrency(quota?.remaining ?? elder.bd03Quota)}
-          {isOverQuota ? '（超額）' : ''}
+          {isOverQuota ? '（超額）' : ''}｜本次 {quota?.plannedTrips ?? 0} 趟｜應收{' '}
+          {formatCurrency(quota?.plannedCharge ?? 0)}
         </div>
       )}
-      <div className="text-xs font-medium text-gray-500">
-        本次 {quota?.plannedTrips ?? 0} 趟 / 扣 {formatCurrency(quota?.plannedUsage ?? 0)}
-      </div>
     </div>
   );
 }
@@ -293,7 +359,7 @@ function QuickCheckbox({
   }[color];
 
   return (
-    <label className="inline-flex min-h-[64px] items-center justify-center border-l border-gray-50">
+    <label className="inline-flex min-h-14 items-center justify-center border-l border-gray-50">
       <input
         type="checkbox"
         name={name}
@@ -301,8 +367,54 @@ function QuickCheckbox({
         aria-label={ariaLabel}
         checked={checked}
         onChange={(event) => onChange(event.currentTarget.checked)}
-        className={`h-8 w-8 rounded border-gray-300 ${colorClass}`}
+        className={`h-7 w-7 rounded border-gray-300 ${colorClass}`}
       />
+    </label>
+  );
+}
+
+function QuickMealSourceSelect({
+  fieldName,
+  elderId,
+  elderName,
+  mealSourceLabels,
+  source,
+  hasSelectedMeal,
+  helperText,
+  onChange,
+}: {
+  fieldName: string;
+  elderId: string;
+  elderName: string;
+  mealSourceLabels: QuickMealSourceLabels;
+  source: QuickMealSource;
+  hasSelectedMeal: boolean;
+  helperText: string;
+  onChange: (source: QuickMealSource) => void;
+}) {
+  return (
+    <label className="flex min-h-14 flex-col items-center justify-center border-l border-gray-50 px-1">
+      <select
+        name={fieldName}
+        aria-label={`${elderName} ${helperText}`}
+        value={source ? `${elderId}|${source}` : ''}
+        required={hasSelectedMeal}
+        onChange={(event) => {
+          const [, nextSource] = event.currentTarget.value.split('|');
+          onChange((nextSource as QuickMealSource | undefined) ?? '');
+        }}
+        className="w-32 rounded-xl border border-gray-300 bg-white px-2 py-2 text-sm font-bold text-gray-800"
+      >
+        <option value="">選廠商</option>
+        {Object.entries(mealSourceLabels).map(([value, label]) => (
+          <option key={value} value={`${elderId}|${value}`}>
+            {label}
+          </option>
+        ))}
+      </select>
+      <span className={`mt-0.5 text-[11px] leading-3 ${hasSelectedMeal ? 'text-teal-700' : 'text-gray-400'}`}>
+        {helperText}
+      </span>
     </label>
   );
 }
@@ -329,12 +441,11 @@ function QuickSlotSelect({
         const [, nextStatus] = event.currentTarget.value.split('|');
         onChange((nextStatus as QuickSlotStatus | undefined) ?? '');
       }}
-      className="mx-1 w-[96px] rounded-xl border border-gray-300 bg-white px-2 py-2 text-base font-bold text-gray-800 focus:border-green-500 focus-visible:ring-2 focus-visible:ring-green-500/30"
+      className="mx-1 w-22 rounded-xl border border-gray-300 bg-white px-2 py-2 text-base font-bold text-gray-800 focus:border-green-500 focus-visible:ring-2 focus-visible:ring-green-500/30"
     >
       <option value="">未到</option>
       <option value={`${value}|regular`}>實到</option>
       <option value={`${value}|unpaid`}>欠卡</option>
-      <option value={`${value}|pending`}>暫存</option>
     </select>
   );
 }

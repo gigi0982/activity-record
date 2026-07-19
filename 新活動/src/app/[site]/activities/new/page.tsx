@@ -2,7 +2,8 @@ import Link from 'next/link';
 import { ArrowLeft } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
 import { todayTW } from '@/lib/utils';
-import { QUICK_AUTO_CREATED_BY, AM_LABEL, PM_LABEL } from '@/lib/quick-registration';
+import { buildActivityTopicOptions } from '@/lib/activity-topics';
+import { QUICK_AUTO_CREATED_BY, AM_LABEL, PM_LABEL, getQuickParticipantStatus } from '@/lib/quick-registration';
 import { createActivity } from '../actions';
 import { ActivityForm } from '@/components/ActivityForm';
 
@@ -11,10 +12,8 @@ export default async function NewActivityPage({ params }: { params: Promise<{ si
   const today = todayTW(); // YYYY-MM-DD
   const [year, month, day] = today.split('-').map(Number);
   const todayDate = new Date(Date.UTC(year, month - 1, day));
-  // 0=Sun, 1=Mon, … 6=Sat (use UTC weekday of the Taiwan date)
-  const todayWeekday = todayDate.getUTCDay();
 
-  const [elders, topics, amActivity, pmActivity, todaySchedules] = await Promise.all([
+  const [elders, topics, latestActivity, amActivity, pmActivity, schedules] = await Promise.all([
     prisma.elder.findMany({
       where: { siteId, isActive: true },
       select: { id: true, name: true },
@@ -22,8 +21,13 @@ export default async function NewActivityPage({ params }: { params: Promise<{ si
     }),
     prisma.topic.findMany({
       where: { siteId, isActive: true },
-      select: { name: true },
+      select: { name: true, isActive: true },
       orderBy: { name: 'asc' },
+    }),
+    prisma.activity.findFirst({
+      where: { siteId, createdBy: { not: QUICK_AUTO_CREATED_BY } },
+      select: { leader: true, coLeader: true, recorder: true },
+      orderBy: [{ date: 'desc' }, { updatedAt: 'desc' }],
     }),
     prisma.activity.findFirst({
       where: { siteId, date: todayDate, time: AM_LABEL, createdBy: QUICK_AUTO_CREATED_BY },
@@ -34,35 +38,20 @@ export default async function NewActivityPage({ params }: { params: Promise<{ si
       include: { participants: { select: { elderId: true, notes: true } } },
     }),
     prisma.schedule.findMany({
-      where: { siteId, weekday: todayWeekday, isActive: true },
-      select: { timeSlot: true, topic: true, leader: true },
-      orderBy: { timeSlot: 'asc' },
+      where: { siteId, isActive: true },
+      select: { weekday: true, timeSlot: true, topic: true, leader: true },
+      orderBy: [{ weekday: 'asc' }, { timeSlot: 'asc' }],
     }),
   ]);
 
-  // 只取「實到（regular）」的長者：regular 狀態的 notes 不含 [quickStatus:] 標記
-  const isRegular = (notes: string | null) =>
-    !notes?.includes('[quickStatus:unpaid]') && !notes?.includes('[quickStatus:pending]');
+  const isRegular = (notes: string | null) => {
+    const status = getQuickParticipantStatus(notes);
+    return status === 'regular' || status === null;
+  };
 
   const quickAttendance = {
     amElderIds: (amActivity?.participants ?? []).filter((p) => isRegular(p.notes)).map((p) => p.elderId),
     pmElderIds: (pmActivity?.participants ?? []).filter((p) => isRegular(p.notes)).map((p) => p.elderId),
-  };
-
-  // Map schedules to AM / PM hints — supports both "上午"/"下午" and legacy "09:30-11:30" format
-  const isAmSlot = (slot: string) => {
-    if (slot === AM_LABEL) return true;
-    if (slot === PM_LABEL) return false;
-    const m = slot.match(/^(\d{1,2}):/);
-    return m ? parseInt(m[1], 10) < 12 : true;
-  };
-  const amSchedules = todaySchedules.filter((s) => isAmSlot(s.timeSlot));
-  const pmSchedules = todaySchedules.filter((s) => !isAmSlot(s.timeSlot));
-
-  const scheduleHints = {
-    weekdayName: ['週日', '週一', '週二', '週三', '週四', '週五', '週六'][todayWeekday],
-    am: amSchedules.map((s) => ({ timeSlot: s.timeSlot, topic: s.topic, leader: s.leader })),
-    pm: pmSchedules.map((s) => ({ timeSlot: s.timeSlot, topic: s.topic, leader: s.leader })),
   };
 
   async function action(formData: FormData) {
@@ -85,11 +74,18 @@ export default async function NewActivityPage({ params }: { params: Promise<{ si
         <ActivityForm
           action={action}
           elders={elders}
-          topicSuggestions={topics.map((t) => t.name)}
+          topicSuggestions={buildActivityTopicOptions(topics)}
+          topicManageHref={`/${siteId}/topics`}
           defaultDate={today}
+          defaultValues={{
+            leader: latestActivity?.leader || '',
+            coLeader: latestActivity?.coLeader || '',
+            recorder: latestActivity?.recorder || '',
+          }}
           quickAttendance={quickAttendance}
-          scheduleHints={scheduleHints}
+          scheduleHints={schedules}
           submitLabel="建立活動"
+          draftStorageKey={`activity-draft:${siteId}:new`}
         />
       </div>
     </div>

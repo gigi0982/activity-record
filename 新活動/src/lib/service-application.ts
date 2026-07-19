@@ -5,6 +5,58 @@ export const SERVICE_APPLICATION_PAGE_IMAGES = [
 ] as const;
 
 export const SERVICE_APPLICATION_OVERLAY = {
+  consentRules: {
+    left: 19.6,
+    top: 14.3,
+  },
+  consentEmergency: {
+    left: 19.6,
+    top: 20.8,
+  },
+  consentPhoto: {
+    left: 19.6,
+    top: 28.1,
+  },
+  elderName: {
+    left: 27.2,
+    top: 43.2,
+    width: 25.2,
+  },
+  familyName: {
+    left: 63.8,
+    top: 43.2,
+    width: 21.2,
+  },
+  elderIdentityNumber: {
+    left: 34.2,
+    top: 48.3,
+    width: 18.6,
+  },
+  familyIdentityNumber: {
+    left: 71.7,
+    top: 48.3,
+    width: 13.1,
+  },
+  elderPhone: {
+    left: 31.7,
+    top: 53.4,
+    width: 21.1,
+  },
+  familyPhone: {
+    left: 69.4,
+    top: 53.4,
+    width: 15.4,
+  },
+  consentSelfName: {
+    left: 35.1,
+    top: 58.7,
+    width: 22.4,
+  },
+  consentFamilyName: {
+    left: 35.1,
+    top: 63.7,
+    width: 22.4,
+  },
   familySignature: {
     left: 34.2,
     top: 60.9,
@@ -45,6 +97,10 @@ export type ServiceApplicationDraftState = {
   applicantName: string;
   applicantRelation: string;
   applicantPhone: string;
+  elderIdentityNumber: string;
+  familyIdentityNumber: string;
+  elderPhone: string;
+  familyPhone: string;
   applicantAddress: string;
   preferredSchedule: string;
   transportNeed: string;
@@ -61,6 +117,8 @@ export type ServiceApplicationDraftState = {
   consentRules: boolean;
   consentEmergency: boolean;
   consentPhoto: boolean;
+  consentSelfName: string;
+  consentFamilyName: string;
   signatureName: string;
   signatureDate: string;
   signatureDataUrl: string;
@@ -70,6 +128,10 @@ const STRING_KEYS = [
   'applicantName',
   'applicantRelation',
   'applicantPhone',
+  'elderIdentityNumber',
+  'familyIdentityNumber',
+  'elderPhone',
+  'familyPhone',
   'applicantAddress',
   'preferredSchedule',
   'transportNeed',
@@ -83,6 +145,8 @@ const STRING_KEYS = [
   'emergencyPhone',
   'backupContact',
   'specialNotes',
+  'consentSelfName',
+  'consentFamilyName',
   'signatureName',
   'signatureDate',
   'signatureDataUrl',
@@ -105,6 +169,10 @@ export function createDefaultServiceApplicationDraft(
     applicantName: elder.emergencyName,
     applicantRelation: elder.emergencyRelation,
     applicantPhone: elder.emergencyPhone,
+    elderIdentityNumber: '',
+    familyIdentityNumber: '',
+    elderPhone: '',
+    familyPhone: elder.emergencyPhone,
     applicantAddress: '',
     preferredSchedule: '',
     transportNeed: '待評估',
@@ -121,6 +189,8 @@ export function createDefaultServiceApplicationDraft(
     consentRules: false,
     consentEmergency: false,
     consentPhoto: false,
+    consentSelfName: elder.name,
+    consentFamilyName: elder.emergencyName,
     signatureName: elder.emergencyName,
     signatureDate: todayString(),
     signatureDataUrl: '',

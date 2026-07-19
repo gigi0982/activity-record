@@ -1,7 +1,11 @@
+import { cache } from 'react';
 import { prisma } from './prisma';
+import { buildAssessmentScalesHref } from './assessment-links';
 import { formatDateInput, startOfUtcDay } from './date-utils';
+import { normalizeCdrAssessmentRecords, normalizeSiteAssessmentRecords, normalizeAdlAssessmentRecords, normalizeIadlAssessmentRecords } from './elder-assessment';
+import { buildAssessmentFrequencyReminders, type AssessmentFrequencyReminder } from './elder-assessment-reminders';
 import { getCertificateReminder } from './elder-support';
-import { getCareVisitReminder, normalizeCareVisitRecords } from './elder-care';
+import { getCareVisitReminder, normalizeCareVisitRecords, normalizeCaregiverBurdenScaleRecords, normalizeSatisfactionSurveyRecords } from './elder-care';
 
 export type ManualSiteNotice = {
   id: string;
@@ -16,7 +20,7 @@ export type CertificateReminderNotice = {
   id: string;
   elderId: string;
   elderName: string;
-  documentDate: string;
+  documentDate: string | null;
   expiresAt: string;
   statusLabel: string;
   notes: string | null;
@@ -25,7 +29,7 @@ export type CertificateReminderNotice = {
 
 export type SiteNoticePopupItem = {
   id: string;
-  kind: 'manual' | 'certificate' | 'careVisit' | 'assessmentAlert';
+  kind: 'manual' | 'certificate' | 'careVisit' | 'assessmentAlert' | 'assessmentFrequency';
   title: string;
   content: string | null;
   meta: string;
@@ -55,9 +59,9 @@ export type CareVisitReminderNotice = {
   tone: 'red';
 };
 
-export async function getSiteNoticeBundle(siteId: string) {
+export const getSiteNoticeBundle = cache(async (siteId: string) => {
   const today = startOfUtcDay(new Date());
-  const [manualNotices, elders, assessmentElders] = await Promise.all([
+  const [manualNotices, elders] = await Promise.all([
     prisma.siteNotice.findMany({
       where: {
         siteId,
@@ -78,7 +82,6 @@ export async function getSiteNoticeBundle(siteId: string) {
       where: {
         siteId,
         isActive: true,
-        diagnosisCertificates: { some: {} },
       },
       select: {
         id: true,
@@ -87,6 +90,15 @@ export async function getSiteNoticeBundle(siteId: string) {
         createdAt: true,
         isLivingAlone: true,
         careVisitRecords: true,
+        cdrLevel: true,
+        cmsLevel: true,
+        siteAssessment: true,
+        cdrAssessmentRecords: true,
+        siteAssessmentRecords: true,
+        adlAssessmentRecords: true,
+        iadlAssessmentRecords: true,
+        satisfactionSurveys: true,
+        caregiverBurdenScales: true,
         diagnosisCertificates: {
           select: {
             documentDate: true,
@@ -97,18 +109,6 @@ export async function getSiteNoticeBundle(siteId: string) {
           take: 1,
         },
       },
-      orderBy: { name: 'asc' },
-    }),
-    prisma.elder.findMany({
-      where: {
-        siteId,
-        isActive: true,
-        OR: [
-          { cmsLevel: { in: ['4', '5', '6', '7', '8'] } },
-          { cdrLevel: { in: ['2', '3'] } },
-        ],
-      },
-      select: { id: true, name: true, cmsLevel: true, cdrLevel: true },
       orderBy: { name: 'asc' },
     }),
   ]);
@@ -123,9 +123,26 @@ export async function getSiteNoticeBundle(siteId: string) {
   }));
 
   const certificateReminders: CertificateReminderNotice[] = elders
-    .flatMap((elder) => {
+    .flatMap<CertificateReminderNotice>((elder) => {
       const latestCertificate = elder.diagnosisCertificates[0];
-      if (!latestCertificate) return [];
+      if (!latestCertificate) {
+        const fallbackDate = elder.intakeDate || elder.createdAt;
+        const reminder = getCertificateReminder(fallbackDate);
+        if (!reminder.isExpired && !reminder.isDueSoon) return [];
+
+        return [
+          {
+            id: `certificate-${elder.id}`,
+            elderId: elder.id,
+            elderName: elder.name,
+            documentDate: null,
+            expiresAt: reminder.expiresDate,
+            statusLabel: `尚未填寫，${reminder.label}`,
+            notes: null,
+            tone: reminder.isExpired ? 'red' : 'amber',
+          },
+        ];
+      }
 
       const reminder = getCertificateReminder(latestCertificate.documentDate);
       if (!reminder.isExpired && !reminder.isDueSoon) return [];
@@ -140,7 +157,7 @@ export async function getSiteNoticeBundle(siteId: string) {
           statusLabel: reminder.label,
           notes: latestCertificate.notes,
           tone: reminder.isExpired ? 'red' : 'amber',
-        } satisfies CertificateReminderNotice,
+        },
       ];
     })
     .sort((a, b) => {
@@ -175,50 +192,86 @@ export async function getSiteNoticeBundle(siteId: string) {
     })
     .sort((a, b) => a.nextDueDate.localeCompare(b.nextDueDate));
 
-  const assessmentAlerts: AssessmentAlertNotice[] = assessmentElders.map((elder) => {
+  const assessmentAlerts: AssessmentAlertNotice[] = elders.flatMap((elder) => {
     const parts: string[] = [];
     const cdrVal = parseFloat(elder.cdrLevel || '0');
     const cmsVal = parseInt(elder.cmsLevel || '0', 10);
     if (cdrVal >= 2) parts.push(`CDR ${elder.cdrLevel} 分`);
     if (cmsVal >= 4) parts.push(`CMS ${elder.cmsLevel} 級`);
+    if (parts.length === 0) return [];
     const tone: 'red' | 'amber' = cdrVal >= 2 ? 'red' : 'amber';
-    return {
-      id: `assessment-${elder.id}`,
+    return [
+      {
+        id: `assessment-${elder.id}`,
+        elderId: elder.id,
+        elderName: elder.name,
+        cmsLevel: elder.cmsLevel,
+        cdrLevel: elder.cdrLevel,
+        alertLabel: parts.join('、'),
+        tone,
+      } satisfies AssessmentAlertNotice,
+    ];
+  });
+
+  const assessmentFrequencyReminders: AssessmentFrequencyReminder[] = elders.flatMap((elder) => {
+    const cdrRecords = normalizeCdrAssessmentRecords(elder.cdrAssessmentRecords);
+    const siteRecords = normalizeSiteAssessmentRecords(elder.siteAssessmentRecords);
+    const adlRecords = normalizeAdlAssessmentRecords(elder.adlAssessmentRecords);
+    const iadlRecords = normalizeIadlAssessmentRecords(elder.iadlAssessmentRecords);
+    const satisfactionRecords = normalizeSatisfactionSurveyRecords(elder.satisfactionSurveys);
+    const caregiverBurdenRecords = normalizeCaregiverBurdenScaleRecords(elder.caregiverBurdenScales);
+
+    return buildAssessmentFrequencyReminders({
       elderId: elder.id,
       elderName: elder.name,
-      cmsLevel: elder.cmsLevel,
-      cdrLevel: elder.cdrLevel,
-      alertLabel: parts.join('、'),
-      tone,
-    } satisfies AssessmentAlertNotice;
+      intakeDate: elder.intakeDate,
+      createdAt: elder.createdAt,
+      items: [
+        { kind: 'cdr', label: 'CDR', latestAssessedAt: cdrRecords[0]?.assessedAt || null },
+        { kind: 'site', label: '據點評估', latestAssessedAt: siteRecords[0]?.assessedAt || null },
+        { kind: 'adl', label: 'ADL', latestAssessedAt: adlRecords[0]?.assessedAt || null },
+        { kind: 'iadl', label: 'IADL', latestAssessedAt: iadlRecords[0]?.assessedAt || null },
+        { kind: 'satisfaction', label: '滿意度調查', latestAssessedAt: satisfactionRecords[0]?.surveyedAt || null },
+        { kind: 'caregiverBurden', label: '照顧者負荷量表', latestAssessedAt: caregiverBurdenRecords[0]?.assessedAt || null },
+      ],
+    });
   });
 
   const popupItems: SiteNoticePopupItem[] = [
     ...assessmentAlerts.map((alert) => ({
       id: alert.id,
       kind: 'assessmentAlert' as const,
-      title: `${alert.elderName} ${alert.alertLabel}，請盡快處理`,
+      title: `${alert.elderName}｜${alert.alertLabel}`,
       content: null,
-      meta: '評估等級警示',
-      href: `/${siteId}/elders/${alert.elderId}`,
+      meta: '需補資料',
+      href: assessmentFocusHref(siteId, alert.elderId, 'levelAlert'),
       tone: alert.tone,
+    })),
+    ...assessmentFrequencyReminders.map((reminder) => ({
+      id: reminder.id,
+      kind: 'assessmentFrequency' as const,
+      title: `${reminder.elderName}｜${reminder.assessmentLabel}`,
+      content: null,
+      meta: `${compactReminderStatus(reminder.statusLabel)}｜期限 ${reminder.nextDueDate}`,
+      href: assessmentFocusHref(siteId, reminder.elderId, reminder.assessmentKind),
+      tone: reminder.tone,
     })),
     ...careVisitReminders.map((reminder) => ({
       id: reminder.id,
       kind: 'careVisit' as const,
-      title: `${reminder.elderName} 關懷訪視提醒`,
+      title: `${reminder.elderName}｜關懷訪視`,
       content: reminder.latestNote,
-      meta: `${reminder.intervalLabel}｜應填 ${reminder.nextDueDate}｜${reminder.statusLabel}`,
-      href: `/${siteId}/elders/${reminder.elderId}`,
+      meta: `${compactReminderStatus(reminder.statusLabel)}｜期限 ${reminder.nextDueDate}`,
+      href: assessmentFocusHref(siteId, reminder.elderId, 'careVisit'),
       tone: reminder.tone,
     })),
     ...certificateReminders.map((reminder) => ({
       id: reminder.id,
       kind: 'certificate' as const,
-      title: `${reminder.elderName} 診斷書提醒`,
+      title: `${reminder.elderName}｜診斷書`,
       content: reminder.notes,
-      meta: `文件日期 ${reminder.documentDate}｜到期 ${reminder.expiresAt}｜${reminder.statusLabel}`,
-      href: `/${siteId}/elders/${reminder.elderId}`,
+      meta: `${getCertificateStatusLabel(reminder)}｜期限 ${reminder.expiresAt}`,
+      href: assessmentFocusHref(siteId, reminder.elderId, 'certificate'),
       tone: reminder.tone,
     })),
     ...formattedManualNotices.map((notice) => ({
@@ -237,6 +290,33 @@ export async function getSiteNoticeBundle(siteId: string) {
     certificateReminders,
     careVisitReminders,
     assessmentAlerts,
+    assessmentFrequencyReminders,
     popupItems,
   };
+});
+
+function assessmentFocusHref(siteId: string, elderId: string, focus: string) {
+  return buildAssessmentScalesHref(siteId, { elderId, focus, edit: true });
+}
+
+export function compactReminderStatus(label: string) {
+  const normalized = label.replace(/^尚未填寫，?/, '').trim();
+  const overdueMatch = normalized.match(/已逾期\s*(\d+)\s*天/);
+  if (overdueMatch) {
+    const overdueDays = Number(overdueMatch[1]);
+    return overdueDays > 1095 ? '逾期 3 年以上' : `逾期 ${overdueDays} 天`;
+  }
+
+  const dueSoonMatch = normalized.match(/(\d+)\s*天後到期/);
+  if (dueSoonMatch) return `${dueSoonMatch[1]} 天後到期`;
+
+  return normalized || label;
+}
+
+export function getCertificateStatusLabel(reminder: {
+  documentDate: string | null;
+  statusLabel: string;
+}) {
+  if (!reminder.documentDate) return '未上傳診斷書';
+  return compactReminderStatus(reminder.statusLabel);
 }

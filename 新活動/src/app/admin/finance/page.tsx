@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { ArrowLeft, DollarSign } from 'lucide-react';
+import { ArrowLeft, DollarSign, Inbox } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
 import { getCurrentUser } from '@/lib/session';
 import { getMonthRange } from '@/lib/utils';
@@ -49,10 +49,19 @@ export default async function AdminFinancePage({
         返回首頁
       </Link>
 
-      <h1 className="text-xl font-bold text-gray-800 mb-4 flex items-center gap-2">
-        <DollarSign className="w-5 h-5 text-emerald-600" />
-        跨據點財務總覽
-      </h1>
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-xl font-bold text-gray-800 flex items-center gap-2">
+          <DollarSign className="w-5 h-5 text-emerald-600" />
+          跨據點財務總覽
+        </h1>
+        <Link
+          href="/admin/line-receipts"
+          className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 focus-visible:ring-2 focus-visible:ring-emerald-500/30"
+        >
+          <Inbox className="h-4 w-4" />
+          LINE 發票草稿
+        </Link>
+      </div>
 
       <form className="mb-3 flex gap-2">
         <input

@@ -2,10 +2,17 @@ import Link from 'next/link';
 import { ArrowLeft, FileSpreadsheet } from 'lucide-react';
 import { ExcelDownloadButton, type ExcelSheet } from '@/components/ExcelDownloadButton';
 import { PrintButton } from '@/components/PrintButton';
+import { getSiteConfig } from '@/config/sites';
 import { prisma } from '@/lib/prisma';
 import { normalizeCareVisitRecords } from '@/lib/elder-care';
 
-type FormType = 'intake' | 'interests' | 'source-analysis' | 'source-roster' | 'care-visits';
+type FormType =
+  | 'intake'
+  | 'interests'
+  | 'source-analysis'
+  | 'source-roster'
+  | 'care-visits'
+  | 'monthly-government';
 type CaseStatusFilter = 'active' | 'closed' | 'all';
 
 function formatRocYear(date: Date) {
@@ -14,6 +21,11 @@ function formatRocYear(date: Date) {
 
 function defaultRocYear() {
   return formatRocYear(new Date());
+}
+
+function defaultMonth() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
 }
 
 function rocYearRange(year: number) {
@@ -47,7 +59,11 @@ type EvaluationElder = {
   id: string;
   caseNumber: string | null;
   intakeDate: Date | null;
+  closureDate: Date | null;
+  closureReason: string | null;
+  closureNotes: string | null;
   name: string;
+  gender: string | null;
   isActive: boolean;
   birthDate: Date | null;
   cmsLevel: string | null;
@@ -68,6 +84,17 @@ type CareVisitExportRow = {
   isLivingAlone: boolean;
   visitedAt: string;
   note: string;
+};
+
+type MonthlyGovernmentReport = {
+  month: string;
+  siteName: string;
+  maleCount: number;
+  femaleCount: number;
+  unknownGenderCount: number;
+  unknownGenderNames: string[];
+  staffingText: string;
+  formUrl: string;
 };
 
 function matchesSourceFilter(elder: { caseSource: string | null; followUpHospital: string | null }, filter: string) {
@@ -124,8 +151,8 @@ function caseStatusLabel(status: CaseStatusFilter) {
   }[status];
 }
 
-function elderStatusText(isActive: boolean) {
-  return isActive ? '服務中' : '結案';
+function elderStatusText(elder: Pick<EvaluationElder, 'isActive' | 'closureDate'>) {
+  return elder.closureDate ? '結案' : elder.isActive ? '服務中' : '已停用';
 }
 
 export default async function EvaluationFormsPage({
@@ -133,16 +160,18 @@ export default async function EvaluationFormsPage({
   searchParams,
 }: {
   params: Promise<{ site: string }>;
-  searchParams: Promise<{ year?: string; form?: string; source?: string; status?: string }>;
+  searchParams: Promise<{ year?: string; month?: string; form?: string; source?: string; status?: string; staffing?: string }>;
 }) {
   const { site: siteId } = await params;
   const sp = await searchParams;
   const rocYear = Number(sp.year || defaultRocYear());
+  const month = /^\d{4}-\d{2}$/.test(String(sp.month || '')) ? String(sp.month) : defaultMonth();
   const form = (
     sp.form === 'interests' ||
     sp.form === 'source-analysis' ||
     sp.form === 'source-roster' ||
     sp.form === 'care-visits' ||
+    sp.form === 'monthly-government' ||
     sp.form === 'boai'
       ? sp.form === 'boai'
         ? 'source-roster'
@@ -150,21 +179,35 @@ export default async function EvaluationFormsPage({
       : 'intake'
   ) as FormType;
   const source = sp.source || 'all';
-  const status = parseCaseStatusFilter(sp.status);
+  const status = form === 'monthly-government' ? 'active' : parseCaseStatusFilter(sp.status);
+  const staffingText = String(sp.staffing || '').trim();
   const { start, end } = rocYearRange(rocYear);
+  const siteConfig = getSiteConfig(siteId);
+  const reportDateFilter =
+    form === 'interests' || form === 'care-visits' || form === 'monthly-government'
+      ? {}
+      : status === 'closed'
+        ? { closureDate: { gte: start, lt: end } }
+        : { intakeDate: { gte: start, lt: end } };
 
   const elders = await prisma.elder.findMany({
-      where: {
-        siteId,
-        ...(status === 'all' ? {} : { isActive: status === 'active' }),
-        ...(form === 'interests' || form === 'care-visits'
-          ? {}
-          : { intakeDate: { gte: start, lt: end } }),
-      },
-      select: {
-        id: true,
-        caseNumber: true,
-        intakeDate: true,
+    where: {
+      siteId,
+      ...(status === 'active'
+        ? { isActive: true }
+        : status === 'closed'
+          ? { isActive: false, closureDate: { not: null } }
+          : { OR: [{ isActive: true }, { closureDate: { not: null } }] }),
+      ...reportDateFilter,
+    },
+    select: {
+      id: true,
+      caseNumber: true,
+      intakeDate: true,
+      closureDate: true,
+      closureReason: true,
+      closureNotes: true,
+      gender: true,
       name: true,
       isActive: true,
       birthDate: true,
@@ -177,22 +220,31 @@ export default async function EvaluationFormsPage({
         notes: true,
         isLivingAlone: true,
         careVisitRecords: true,
-      },
-      orderBy: form === 'interests' ? [{ name: 'asc' }] : [{ intakeDate: 'asc' }, { name: 'asc' }],
+    },
+    orderBy: form === 'interests' || form === 'monthly-government' ? [{ name: 'asc' }] : [{ intakeDate: 'asc' }, { name: 'asc' }],
   });
 
   const filteredElders = elders.filter((elder) => matchesSourceFilter(elder, source));
   const careVisitRows = buildCareVisitRows(filteredElders, start, end);
+  const monthlyGovernmentReport = buildMonthlyGovernmentReport({
+    elders,
+    month,
+    siteName: siteConfig?.name || siteId,
+    staffingText,
+  });
   const title = {
     intake: `${rocYear}年收案清冊`,
     interests: '長者興趣分類表',
     'source-analysis': `${rocYear}年個案來源分析`,
     'source-roster': `${rocYear}年來源/醫院篩選清冊`,
     'care-visits': `${rocYear}年關懷訪視紀錄`,
+    'monthly-government': `${month} 主管機關月報填寫摘要`,
   }[form];
   const excelSheets =
     form === 'interests'
       ? buildInterestSheets(filteredElders)
+      : form === 'monthly-government'
+        ? [buildMonthlyGovernmentSheet(title, monthlyGovernmentReport)]
       : form === 'care-visits'
         ? [buildCareVisitSheet(title, careVisitRows)]
       : form === 'source-analysis'
@@ -221,13 +273,22 @@ export default async function EvaluationFormsPage({
               <p className="mt-1 text-sm text-gray-500">下拉選擇委員需要看的清冊或圖表，系統會自動整理成列印友善表格。</p>
             </div>
           </div>
-          <form className="grid gap-3 md:grid-cols-2 xl:grid-cols-[1fr_1fr_1fr_1fr_auto]">
+          <form className="grid gap-3 md:grid-cols-2 xl:grid-cols-[1fr_1fr_1fr_1fr_1.4fr_auto]">
             <label className="block">
               <span className="mb-1 block text-xs font-medium text-gray-500">年度（民國）</span>
               <input
                 type="number"
                 name="year"
                 defaultValue={rocYear}
+                className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-xs font-medium text-gray-500">月份（月報用）</span>
+              <input
+                type="month"
+                name="month"
+                defaultValue={month}
                 className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
               />
             </label>
@@ -255,6 +316,7 @@ export default async function EvaluationFormsPage({
                 <option value="source-analysis">個案來源分析圖表</option>
                 <option value="source-roster">來源 / 醫院篩選清冊</option>
                 <option value="care-visits">關懷訪視紀錄</option>
+                <option value="monthly-government">主管機關每月填報摘要</option>
               </select>
             </label>
             <label className="block">
@@ -272,6 +334,15 @@ export default async function EvaluationFormsPage({
                 <option value="unknown">未填</option>
               </select>
             </label>
+            <label className="block">
+              <span className="mb-1 block text-xs font-medium text-gray-500">現場工作人員任職人數（月報用）</span>
+              <input
+                name="staffing"
+                defaultValue={staffingText}
+                placeholder="例如 A1女,B2女,C1男"
+                className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
+              />
+            </label>
             <button className="mt-5 rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700 md:col-span-2 xl:col-span-1">
               產出表單
             </button>
@@ -288,12 +359,31 @@ export default async function EvaluationFormsPage({
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
-            <ExcelDownloadButton filename={excelFilename} sheets={excelSheets} />
-            <PrintButton />
+            <ExcelDownloadButton
+              filename={excelFilename}
+              sheets={excelSheets}
+              audit={{
+                siteId,
+                targetType: 'report.evaluation_forms_excel',
+                targetId: form,
+                metadata: { form, rocYear, month, status, rowCount: filteredElders.length },
+              }}
+            />
+            <PrintButton
+              audit={{
+                siteId,
+                filename: `${title}.pdf`,
+                targetType: 'report.evaluation_forms_print',
+                targetId: form,
+                metadata: { form, rocYear, month, status, rowCount: filteredElders.length },
+              }}
+            />
           </div>
         </div>
 
-        {form === 'interests' ? (
+        {form === 'monthly-government' ? (
+          <MonthlyGovernmentFormReport report={monthlyGovernmentReport} />
+        ) : form === 'interests' ? (
           <InterestReport elders={filteredElders} />
         ) : (
           form === 'source-analysis' ? (
@@ -318,17 +408,20 @@ function RosterTable({
 }) {
   return (
     <div className="overflow-x-auto">
-      <table className="min-w-[1100px] w-full border-collapse text-left text-sm print:min-w-full print:text-xs">
+      <table className="min-w-[1400px] w-full border-collapse text-left text-sm print:min-w-full print:text-xs">
         <thead>
           <tr className="bg-gray-100 text-gray-600">
             {[
               '序',
               '狀態',
-              '個案編號',
-              '姓名',
-              '收案日期',
-              '年齡',
-              '來源',
+               '個案編號',
+               '姓名',
+               '收案日期',
+               '結案日期',
+               '結案原因',
+               '結案備註',
+               '年齡',
+               '來源',
               '確診醫院',
               'CMS',
               'CDR',
@@ -347,10 +440,13 @@ function RosterTable({
           {elders.map((elder, index) => (
             <tr key={`${elder.caseNumber || elder.name}-${index}`} className="align-top">
               <td className="border border-gray-300 px-2 py-2">{index + 1}</td>
-              <td className="border border-gray-300 px-2 py-2">{elderStatusText(elder.isActive)}</td>
+              <td className="border border-gray-300 px-2 py-2">{elderStatusText(elder)}</td>
               <td className="border border-gray-300 px-2 py-2">{elder.caseNumber || '—'}</td>
               <td className="border border-gray-300 px-2 py-2 font-medium">{elder.name}</td>
               <td className="border border-gray-300 px-2 py-2">{formatDate(elder.intakeDate)}</td>
+              <td className="border border-gray-300 px-2 py-2">{formatDate(elder.closureDate)}</td>
+              <td className="border border-gray-300 px-2 py-2">{elder.closureReason || '—'}</td>
+              <td className="border border-gray-300 px-2 py-2">{elder.closureNotes || '—'}</td>
               <td className="border border-gray-300 px-2 py-2">{ageText(elder.birthDate, rocYear)}</td>
               <td className="border border-gray-300 px-2 py-2">{elder.caseSource || '—'}</td>
               <td className="border border-gray-300 px-2 py-2">{elder.followUpHospital || '—'}</td>
@@ -394,12 +490,13 @@ function SourceAnalysis({
 }) {
   const sourceRows = buildDistribution(elders, 'caseSource');
   const hospitalRows = buildDistribution(elders, 'followUpHospital');
-  const activeCount = elders.filter((elder) => elder.isActive).length;
+  const activeCount = elders.filter((elder) => elder.isActive && !elder.closureDate).length;
+  const closedCount = elders.filter((elder) => elder.closureDate).length;
   const statusCards =
     status === 'all'
       ? [
           { label: '服務中', value: `${activeCount} 位` },
-          { label: '結案', value: `${elders.length - activeCount} 位` },
+          { label: '結案', value: `${closedCount} 位` },
         ]
       : [{ label: '個案狀態', value: caseStatusLabel(status) }];
   return (
@@ -467,6 +564,79 @@ function CareVisitReport({ rows, rocYear }: { rows: CareVisitExportRow[]; rocYea
           </tbody>
         </table>
       </div>
+    </div>
+  );
+}
+
+function MonthlyGovernmentFormReport({ report }: { report: MonthlyGovernmentReport }) {
+  return (
+    <div className="space-y-4">
+      <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
+        <div className="font-semibold">主管機關 Google 表單填寫資訊</div>
+        <p className="mt-1 text-emerald-800">
+          月報欄位共有 4 項：據點名稱、男服務人數、女服務人數、現場工作人員任職人數。前 3 項由系統自動整理，最後 1 項可在上方輸入後一起列印 / 匯出。
+        </p>
+        <a
+          href={report.formUrl}
+          target="_blank"
+          rel="noreferrer"
+          className="mt-3 inline-flex rounded-lg border border-emerald-300 bg-white px-3 py-2 text-xs font-medium text-emerald-700 hover:bg-emerald-100"
+        >
+          打開主管機關 Google 表單
+        </a>
+      </div>
+
+      <div className="grid gap-4 md:grid-cols-4 print:grid-cols-4">
+        <SummaryCard label="填報月份" value={report.month} />
+        <SummaryCard label="男服務人數" value={`${report.maleCount} 人`} />
+        <SummaryCard label="女服務人數" value={`${report.femaleCount} 人`} />
+        <SummaryCard label="未填性別" value={`${report.unknownGenderCount} 人`} />
+      </div>
+
+      <div className="overflow-x-auto">
+        <table className="min-w-[720px] w-full border-collapse text-left text-sm print:min-w-full print:text-xs">
+          <thead>
+            <tr className="bg-gray-100 text-gray-600">
+              {['Google 表單欄位', '建議填寫值', '說明'].map((header) => (
+                <th key={header} className="border border-gray-300 px-3 py-2">
+                  {header}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td className="border border-gray-300 px-3 py-2 font-medium">據點名稱</td>
+              <td className="border border-gray-300 px-3 py-2">{report.siteName}</td>
+              <td className="border border-gray-300 px-3 py-2">依目前登入據點自動帶出</td>
+            </tr>
+            <tr>
+              <td className="border border-gray-300 px-3 py-2 font-medium">本月服務人數：男(人)</td>
+              <td className="border border-gray-300 px-3 py-2">{report.maleCount}</td>
+              <td className="border border-gray-300 px-3 py-2">以目前服務中且性別為「男」的長者計算</td>
+            </tr>
+            <tr>
+              <td className="border border-gray-300 px-3 py-2 font-medium">本月服務人數：女(人)</td>
+              <td className="border border-gray-300 px-3 py-2">{report.femaleCount}</td>
+              <td className="border border-gray-300 px-3 py-2">以目前服務中且性別為「女」的長者計算</td>
+            </tr>
+            <tr>
+              <td className="border border-gray-300 px-3 py-2 font-medium">據點現場工作人員任職人數</td>
+              <td className="border border-gray-300 px-3 py-2 whitespace-pre-wrap">{report.staffingText || '請在上方欄位輸入，例如 A1女,B2女,C1男'}</td>
+              <td className="border border-gray-300 px-3 py-2">系統目前未保存員工職類 / 性別，因此此欄保留手動輸入</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      {report.unknownGenderCount > 0 ? (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+          <div className="font-semibold">提醒：有長者尚未填寫性別</div>
+          <p className="mt-1 text-amber-800">
+            共 {report.unknownGenderCount} 位：{report.unknownGenderNames.join('、')}
+          </p>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -540,6 +710,9 @@ function buildRosterSheet(title: string, elders: EvaluationElder[], rocYear: num
     '個案編號',
     '姓名',
     '收案日期',
+    '結案日期',
+    '結案原因',
+    '結案備註',
     '年齡',
     '來源',
     '確診醫院',
@@ -553,10 +726,13 @@ function buildRosterSheet(title: string, elders: EvaluationElder[], rocYear: num
     headers,
     rows: elders.map((elder, index) => [
       String(index + 1),
-      elderStatusText(elder.isActive),
+      elderStatusText(elder),
       elder.caseNumber || '',
       elder.name,
       formatDate(elder.intakeDate),
+      formatDate(elder.closureDate),
+      elder.closureReason || '',
+      elder.closureNotes || '',
       ageText(elder.birthDate, rocYear),
       elder.caseSource || '',
       elder.followUpHospital || '',
@@ -646,6 +822,55 @@ function buildCareVisitSheet(title: string, rows: CareVisitExportRow[]): ExcelSh
       row.visitedAt,
       row.note,
     ]),
+  };
+}
+
+function buildMonthlyGovernmentReport({
+  elders,
+  month,
+  siteName,
+  staffingText,
+}: {
+  elders: EvaluationElder[];
+  month: string;
+  siteName: string;
+  staffingText: string;
+}): MonthlyGovernmentReport {
+  const activeElders = elders.filter((elder) => elder.isActive);
+  const maleCount = activeElders.filter((elder) => elder.gender === '男').length;
+  const femaleCount = activeElders.filter((elder) => elder.gender === '女').length;
+  const unknownGenderNames = activeElders
+    .filter((elder) => elder.gender !== '男' && elder.gender !== '女')
+    .map((elder) => elder.name);
+
+  return {
+    month,
+    siteName,
+    maleCount,
+    femaleCount,
+    unknownGenderCount: unknownGenderNames.length,
+    unknownGenderNames,
+    staffingText,
+    formUrl: 'https://forms.gle/7WSc8rMBLW5N9wRF6',
+  };
+}
+
+function buildMonthlyGovernmentSheet(title: string, report: MonthlyGovernmentReport): ExcelSheet {
+  return {
+    name: title,
+    headers: ['Google 表單欄位', '建議填寫值', '說明'],
+    rows: [
+      ['據點名稱', report.siteName, '依目前登入據點自動帶出'],
+      ['本月服務人數：男(人)', String(report.maleCount), '以目前服務中且性別為男的長者計算'],
+      ['本月服務人數：女(人)', String(report.femaleCount), '以目前服務中且性別為女的長者計算'],
+      [
+        '據點現場工作人員任職人數',
+        report.staffingText,
+        '系統目前未保存員工職類 / 性別，請手動輸入，例如 A1女,B2女,C1男',
+      ],
+      ['未填性別長者數', String(report.unknownGenderCount), report.unknownGenderNames.join('、')],
+      ['Google 表單網址', report.formUrl, ''],
+    ],
   };
 }
 

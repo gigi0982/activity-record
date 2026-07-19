@@ -18,7 +18,7 @@ export function ServiceApplicationField({
         服務申請表
       </div>
       <p className="text-xs text-emerald-800">
-        可查看原始 PDF；若已建立長者資料，另可開啟簽名版，供家屬簽名、儲存與列印。
+        建議現場直接拿平板開啟簽名版，給家屬閱讀並簽名，完成後即可匯出 PDF 夾到紙本病歷本。
       </p>
 
       <div className="mt-3 flex flex-wrap gap-2">
@@ -28,12 +28,12 @@ export function ServiceApplicationField({
             className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-medium text-white hover:bg-emerald-700"
           >
             <FileSignature className="h-3.5 w-3.5" />
-            開啟簽名版
+            平板簽名 / 匯出 PDF
           </Link>
         ) : (
           <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-white px-3 py-2 text-xs font-medium text-emerald-700">
             <FileSignature className="h-3.5 w-3.5" />
-            建立後可開啟簽名版
+            建立後可開啟平板簽名版
           </span>
         )}
         <a
@@ -51,7 +51,7 @@ export function ServiceApplicationField({
           className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-white px-3 py-2 text-xs font-medium text-emerald-700 hover:bg-emerald-100"
         >
           <Printer className="h-3.5 w-3.5" />
-          下載 / 列印 PDF
+          原始 PDF
         </a>
       </div>
     </div>

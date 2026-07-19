@@ -1,23 +1,45 @@
 import { FileSpreadsheet } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
 import { formatDateInput } from '@/lib/date-utils';
-import { SITE_ASSESSMENT_OPTIONS } from '@/lib/elder-support';
 import {
-  ElderTrackingCard,
+  normalizeCareVisitRecords,
+  normalizeCaregiverBurdenScaleRecords,
+  normalizeSatisfactionSurveyRecords,
+} from '@/lib/elder-care';
+import {
+  normalizeAdlAssessmentRecords,
+  normalizeCdrAssessmentRecords,
+  normalizeIadlAssessmentRecords,
+  normalizeSiteAssessmentRecords,
+} from '@/lib/elder-assessment';
+import { getCertificateReminder } from '@/lib/elder-support';
+import { requireUser } from '@/lib/session';
+import {
+  AssessmentScalesCenter,
+  type AssessmentCenterItem,
+  type AssessmentFocus,
+  type DeletedAssessmentRecordSummary,
+} from '../AssessmentScalesCenter';
+import {
   ElderTrackingPageShell,
   EmptyTrackingState,
 } from '../ElderTrackingSummary';
-
-const siteAssessmentMap = new Map(
-  SITE_ASSESSMENT_OPTIONS.map((option) => [option.value, `${option.label}｜${option.description}`])
-);
+import { restoreElderAssessmentRecord, updateElderAssessmentTracking } from '../actions';
 
 export default async function ElderAssessmentScalesPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ site: string }>;
+  searchParams?: Promise<{ elder?: string; focus?: string; edit?: string }>;
 }) {
   const { site: siteId } = await params;
+  const sp = (await searchParams) || {};
+  const focusedElderId = sp.elder || null;
+  const focusedItem = parseAssessmentFocus(sp.focus);
+  const shouldOpenEditor = sp.edit === '1';
+  const currentUser = await requireUser();
+  const isSuperAdmin = currentUser.role === 'superAdmin';
   const elders = await prisma.elder.findMany({
     where: { siteId, isActive: true },
     select: {
@@ -35,103 +57,274 @@ export default async function ElderAssessmentScalesPage({
           notes: true,
         },
         orderBy: [{ assessedAt: 'desc' }, { createdAt: 'desc' }],
-        take: 1,
       },
+      diagnosisCertificates: {
+        select: {
+          documentDate: true,
+          notes: true,
+        },
+        orderBy: [{ documentDate: 'desc' }, { createdAt: 'desc' }],
+      },
+      careVisitRecords: true,
+      satisfactionSurveys: true,
+      caregiverBurdenScales: true,
+      cdrAssessmentRecords: true,
+      siteAssessmentRecords: true,
+      adlAssessmentRecords: true,
+      iadlAssessmentRecords: true,
     },
     orderBy: { name: 'asc' },
   });
 
-  const items = elders
+  const items: AssessmentCenterItem[] = elders
     .map((elder) => {
-      const latestNpiq = elder.npiqAssessments[0] || null;
-      const siteAssessmentText = elder.siteAssessment
-        ? siteAssessmentMap.get(elder.siteAssessment) || elder.siteAssessment
-        : '尚未填寫';
+      const npiqHistory = elder.npiqAssessments.map((record) => ({
+        assessedAt: formatDateInput(record.assessedAt),
+        score: record.score,
+        note: record.notes || '',
+      }));
+      const certificateHistory = elder.diagnosisCertificates.map((record) => ({
+        assessedAt: formatDateInput(record.documentDate),
+        note: record.notes || '',
+      }));
+      const careVisitHistory = normalizeCareVisitRecords(elder.careVisitRecords).map((record) => ({
+        assessedAt: record.visitedAt,
+        note: record.note,
+      }));
+      const satisfactionHistory = normalizeSatisfactionSurveyRecords(elder.satisfactionSurveys).map((record) => ({
+        assessedAt: record.surveyedAt,
+        score: record.score,
+        note: record.note,
+      }));
+      const caregiverBurdenHistory = normalizeCaregiverBurdenScaleRecords(
+        elder.caregiverBurdenScales
+      ).map((record) => ({
+        assessedAt: record.assessedAt,
+        score: record.score,
+        note: record.note,
+      }));
+      const allCareVisitRecords = normalizeCareVisitRecords(elder.careVisitRecords, { includeDeleted: true });
+      const allSatisfactionSurveys = normalizeSatisfactionSurveyRecords(elder.satisfactionSurveys, { includeDeleted: true });
+      const allCaregiverBurdenScales = normalizeCaregiverBurdenScaleRecords(elder.caregiverBurdenScales, { includeDeleted: true });
+      const allCdrAssessments = normalizeCdrAssessmentRecords(elder.cdrAssessmentRecords, { includeDeleted: true });
+      const allSiteAssessments = normalizeSiteAssessmentRecords(elder.siteAssessmentRecords, { includeDeleted: true });
+      const allAdlAssessments = normalizeAdlAssessmentRecords(elder.adlAssessmentRecords, { includeDeleted: true });
+      const allIadlAssessments = normalizeIadlAssessmentRecords(elder.iadlAssessmentRecords, { includeDeleted: true });
+      const cdrAssessments = allCdrAssessments.filter((record) => !record.deletedAt);
+      const siteAssessments = allSiteAssessments.filter((record) => !record.deletedAt);
+      const adlAssessments = allAdlAssessments.filter((record) => !record.deletedAt);
+      const iadlAssessments = allIadlAssessments.filter((record) => !record.deletedAt);
+      const deletedRecords: DeletedAssessmentRecordSummary[] = isSuperAdmin
+        ? [
+            ...allCareVisitRecords
+              .filter((record) => record.deletedAt && record.id)
+              .map((record) => ({
+                recordType: 'careVisit' as const,
+                recordId: record.id || '',
+                label: '關懷訪視',
+                assessedAt: record.visitedAt,
+                note: record.note,
+                deletedAt: record.deletedAt || '',
+                deletedByName: record.deletedByName || '',
+                deleteReason: record.deleteReason || '',
+              })),
+            ...allSatisfactionSurveys
+              .filter((record) => record.deletedAt && record.id)
+              .map((record) => ({
+                recordType: 'satisfaction' as const,
+                recordId: record.id || '',
+                label: `滿意度調查｜${record.score} 分`,
+                assessedAt: record.surveyedAt,
+                note: record.note,
+                deletedAt: record.deletedAt || '',
+                deletedByName: record.deletedByName || '',
+                deleteReason: record.deleteReason || '',
+              })),
+            ...allCaregiverBurdenScales
+              .filter((record) => record.deletedAt && record.id)
+              .map((record) => ({
+                recordType: 'caregiverBurden' as const,
+                recordId: record.id || '',
+                label: `照顧者負荷｜${record.score} 分`,
+                assessedAt: record.assessedAt,
+                note: record.note,
+                deletedAt: record.deletedAt || '',
+                deletedByName: record.deletedByName || '',
+                deleteReason: record.deleteReason || '',
+              })),
+            ...allCdrAssessments
+              .filter((record) => record.deletedAt && record.id)
+              .map((record) => ({
+                recordType: 'cdr' as const,
+                recordId: record.id || '',
+                label: `CDR｜${record.level}`,
+                assessedAt: record.assessedAt,
+                note: record.note,
+                deletedAt: record.deletedAt || '',
+                deletedByName: record.deletedByName || '',
+                deleteReason: record.deleteReason || '',
+              })),
+            ...allSiteAssessments
+              .filter((record) => record.deletedAt && record.id)
+              .map((record) => ({
+                recordType: 'siteAssessment' as const,
+                recordId: record.id || '',
+                label: `據點評估｜${record.grade}`,
+                assessedAt: record.assessedAt,
+                note: record.note,
+                deletedAt: record.deletedAt || '',
+                deletedByName: record.deletedByName || '',
+                deleteReason: record.deleteReason || '',
+              })),
+            ...allAdlAssessments
+              .filter((record) => record.deletedAt && record.id)
+              .map((record) => ({
+                recordType: 'adl' as const,
+                recordId: record.id || '',
+                label: `ADL｜${record.score} 分`,
+                assessedAt: record.assessedAt,
+                note: record.note,
+                deletedAt: record.deletedAt || '',
+                deletedByName: record.deletedByName || '',
+                deleteReason: record.deleteReason || '',
+              })),
+            ...allIadlAssessments
+              .filter((record) => record.deletedAt && record.id)
+              .map((record) => ({
+                recordType: 'iadl' as const,
+                recordId: record.id || '',
+                label: `IADL｜${record.score} 分`,
+                assessedAt: record.assessedAt,
+                note: record.note,
+                deletedAt: record.deletedAt || '',
+                deletedByName: record.deletedByName || '',
+                deleteReason: record.deleteReason || '',
+              })),
+          ].sort((a, b) => b.deletedAt.localeCompare(a.deletedAt))
+        : [];
+      const cdrHistory = cdrAssessments.map((record) => ({
+        assessedAt: record.assessedAt,
+        value: record.level,
+        note: record.note,
+      }));
+      const siteHistory = siteAssessments.map((record) => ({
+        assessedAt: record.assessedAt,
+        value: record.grade,
+        note: record.note,
+      }));
+      const latestCertificate = certificateHistory[0] || null;
+      const latestBurden = caregiverBurdenHistory[0] || null;
+      const assessmentAlerts: string[] = [];
+
+      if (cdrHistory.length === 0 && !elder.cdrLevel) assessmentAlerts.push('未填 CDR');
+      if (siteHistory.length === 0 && !elder.siteAssessment) assessmentAlerts.push('未填據點評估');
+      if (!latestCertificate) {
+        assessmentAlerts.push('缺診斷書');
+      } else {
+        const reminder = getCertificateReminder(latestCertificate.assessedAt);
+        if (reminder.isExpired) assessmentAlerts.push('診斷書逾期');
+        else if (reminder.isDueSoon) assessmentAlerts.push('診斷書快到期');
+      }
+      if (latestBurden && latestBurden.score >= 41) assessmentAlerts.push('高負荷');
 
       return {
-        hasRecord: !!latestNpiq || !!elder.siteAssessment || !!elder.cdrLevel || !!elder.cmsLevel,
+        id: elder.id,
         name: elder.name,
-        element: (
-          <ElderTrackingCard
-            key={elder.id}
-            id={elder.id}
-            name={elder.name}
-            caseNumber={elder.caseNumber}
-            href={`/${siteId}/elders/${elder.id}`}
-            actionLabel="前往查看"
-            badges={[
-              {
-                label: elder.siteAssessment ? `據點評估 ${elder.siteAssessment}` : '據點評估未填',
-                tone:
-                  elder.siteAssessment === 'A'
-                    ? 'emerald'
-                    : elder.siteAssessment === 'B'
-                      ? 'amber'
-                      : elder.siteAssessment === 'C'
-                        ? 'red'
-                        : 'gray',
-              },
-              {
-                label: latestNpiq ? '已有 NPIQ' : 'NPIQ 未填',
-                tone: latestNpiq ? 'violet' : 'gray',
-              },
-            ]}
-            rows={[
-              {
-                label: 'NPIQ 日期',
-                value: latestNpiq ? formatDateInput(latestNpiq.assessedAt) : '尚未填寫',
-                tone: latestNpiq ? 'gray' : 'amber',
-              },
-              {
-                label: 'NPIQ 分數',
-                value: latestNpiq ? String(latestNpiq.score) : '尚未填寫',
-                tone: latestNpiq ? 'violet' : 'amber',
-              },
-              {
-                label: 'CDR / CMS',
-                value:
-                  [elder.cdrLevel ? `CDR ${elder.cdrLevel}` : null, elder.cmsLevel ? `CMS ${elder.cmsLevel}` : null]
-                    .filter(Boolean)
-                    .join(' ｜ ') || '尚未填寫',
-              },
-              {
-                label: '據點評估',
-                value: siteAssessmentText,
-                tone:
-                  elder.siteAssessment === 'A'
-                    ? 'emerald'
-                    : elder.siteAssessment === 'B'
-                      ? 'amber'
-                      : elder.siteAssessment === 'C'
-                        ? 'red'
-                        : 'gray',
-              },
-              {
-                label: '確診日期',
-                value: formatDateInput(elder.diagnosisDate) || '尚未填寫',
-              },
-            ]}
-            note={latestNpiq?.notes || null}
-            noteLabel="最近 NPIQ 備註"
-          />
-        ),
+        caseNumber: elder.caseNumber,
+        cmsLevel: elder.cmsLevel,
+        diagnosisDate: formatDateInput(elder.diagnosisDate),
+        npiqHistory,
+        cdrHistory,
+        siteHistory,
+        adlHistory: adlAssessments.map((record) => ({
+          assessedAt: record.assessedAt,
+          score: record.score,
+          note: record.note,
+        })),
+        iadlHistory: iadlAssessments.map((record) => ({
+          assessedAt: record.assessedAt,
+          score: record.score,
+          note: record.note,
+        })),
+        certificateHistory,
+        careVisitHistory,
+        satisfactionHistory,
+        caregiverBurdenHistory,
+        cdrAssessments,
+        siteAssessments,
+        adlAssessments,
+        iadlAssessments,
+        careVisitRecords: normalizeCareVisitRecords(elder.careVisitRecords),
+        satisfactionSurveys: normalizeSatisfactionSurveyRecords(elder.satisfactionSurveys),
+        caregiverBurdenScales: normalizeCaregiverBurdenScaleRecords(elder.caregiverBurdenScales),
+        deletedRecords,
+        legacyCdrLevel: elder.cdrLevel,
+        legacySiteAssessment: elder.siteAssessment,
+        assessmentAlerts,
       };
     })
-    .sort((a, b) => Number(a.hasRecord) - Number(b.hasRecord) || a.name.localeCompare(b.name));
+    .sort((a, b) => {
+      const aCount =
+        a.npiqHistory.length +
+        a.cdrHistory.length +
+        a.siteHistory.length +
+        Number(!!a.legacyCdrLevel) +
+        Number(!!a.legacySiteAssessment) +
+        a.certificateHistory.length +
+        a.satisfactionHistory.length +
+        a.caregiverBurdenHistory.length;
+      const bCount =
+        b.npiqHistory.length +
+        b.cdrHistory.length +
+        b.siteHistory.length +
+        Number(!!b.legacyCdrLevel) +
+        Number(!!b.legacySiteAssessment) +
+        b.certificateHistory.length +
+        b.satisfactionHistory.length +
+        b.caregiverBurdenHistory.length;
+      return Number(aCount === 0) - Number(bCount === 0) || a.name.localeCompare(b.name);
+    });
 
   return (
     <ElderTrackingPageShell
       siteId={siteId}
-      title="長者評估量表"
-      description="集中查看 NPIQ、CDR、CMS、據點評估與確診日期等長者評估資訊。"
+      title="據點評估"
+      description="集中查看定期追蹤資料與分析摘要；長者主檔負責收案資料，評估頁負責後續歷程。"
       icon={FileSpreadsheet}
       count={elders.length}
     >
       {items.length === 0 ? (
         <EmptyTrackingState message="目前沒有長者資料，請先建立長者名單。" />
       ) : (
-        items.map((item) => item.element)
+        <AssessmentScalesCenter
+          siteId={siteId}
+          elders={items}
+          updateTrackingAction={updateElderAssessmentTracking.bind(null, siteId)}
+          restoreRecordAction={restoreElderAssessmentRecord.bind(null, siteId)}
+          isSuperAdmin={isSuperAdmin}
+          focusedElderId={focusedElderId}
+          focusedItem={focusedItem}
+          shouldOpenEditor={shouldOpenEditor}
+        />
       )}
     </ElderTrackingPageShell>
   );
+}
+
+function parseAssessmentFocus(value: string | undefined): AssessmentFocus | null {
+  switch (value) {
+    case 'npiq':
+    case 'cdr':
+    case 'site':
+    case 'adl':
+    case 'iadl':
+    case 'certificate':
+    case 'careVisit':
+    case 'satisfaction':
+    case 'caregiverBurden':
+    case 'levelAlert':
+      return value;
+    default:
+      return null;
+  }
 }

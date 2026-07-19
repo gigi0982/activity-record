@@ -26,6 +26,13 @@ export interface SiteFeeRates {
   TRANSPORT_FOREIGN?: number;
 }
 
+export interface SiteMealSourceLabels {
+  vendorA?: string;
+  vendorB?: string;
+  selfPurchase?: string;
+  other?: string;
+}
+
 export interface SiteConfig {
   id: string;
   name: string;
@@ -33,6 +40,7 @@ export interface SiteConfig {
   color: string;
   features?: SiteFeatures;
   feeRates?: SiteFeeRates;
+  mealSourceLabels?: SiteMealSourceLabels;
   description?: string;
 }
 
@@ -71,6 +79,10 @@ export const SITES: Record<string, SiteConfig> = {
     name: '羅東樂智據點',
     shortName: '羅東',
     color: '#2196F3',
+    mealSourceLabels: {
+      vendorA: '慈心便當',
+      vendorB: '庭香便當',
+    },
   },
   dongguashan: {
     id: 'dongguashan',

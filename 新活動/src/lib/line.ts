@@ -10,11 +10,28 @@ interface HealthNotifyPayload {
   date: string;
 }
 
+export type LinePushChannel = 'family' | 'driver';
+
 const LINE_API = 'https://api.line.me/v2/bot/message/push';
 
+function getFamilyLineAccessToken() {
+  return process.env.LINE_FAMILY_CHANNEL_ACCESS_TOKEN ?? process.env.LINE_CHANNEL_ACCESS_TOKEN;
+}
+
+function getDriverLineAccessToken() {
+  return process.env.LINE_DRIVER_CHANNEL_ACCESS_TOKEN ?? getFamilyLineAccessToken();
+}
+
+function getLineAccessToken(channel: LinePushChannel) {
+  return channel === 'driver' ? getDriverLineAccessToken() : getFamilyLineAccessToken();
+}
+
 export class LineConfigurationError extends Error {
-  constructor() {
-    super('LINE_CHANNEL_ACCESS_TOKEN is not set');
+  constructor(channel: LinePushChannel = 'family') {
+    const envNames = channel === 'driver'
+      ? 'LINE_DRIVER_CHANNEL_ACCESS_TOKEN, LINE_FAMILY_CHANNEL_ACCESS_TOKEN or LINE_CHANNEL_ACCESS_TOKEN'
+      : 'LINE_FAMILY_CHANNEL_ACCESS_TOKEN or LINE_CHANNEL_ACCESS_TOKEN';
+    super(`${envNames} is not set`);
     this.name = 'LineConfigurationError';
   }
 }
@@ -29,10 +46,10 @@ export class LinePushError extends Error {
   }
 }
 
-export async function pushLineMessages(userId: string, messages: unknown[]) {
-  const token = process.env.LINE_CHANNEL_ACCESS_TOKEN;
+export async function pushLineMessages(userId: string, messages: unknown[], channel: LinePushChannel = 'family') {
+  const token = getLineAccessToken(channel);
   if (!token) {
-    throw new LineConfigurationError();
+    throw new LineConfigurationError(channel);
   }
   const res = await fetch(LINE_API, {
     method: 'POST',
@@ -51,8 +68,8 @@ export async function pushLineMessages(userId: string, messages: unknown[]) {
   }
 }
 
-export async function pushLine(userId: string, text: string) {
-  await pushLineMessages(userId, [{ type: 'text', text }]);
+export async function pushLine(userId: string, text: string, channel: LinePushChannel = 'family') {
+  await pushLineMessages(userId, [{ type: 'text', text }], channel);
 }
 
 export async function sendLineTestMessage(payload: {
@@ -66,7 +83,7 @@ export async function sendLineTestMessage(payload: {
     payload.siteName ? `據點：${payload.siteName}` : null,
     '這是一則測試訊息，代表家屬 LINE 通知已可正常接收。',
   ].filter(Boolean);
-  await pushLine(payload.lineUserId, lines.join('\n'));
+  await pushLine(payload.lineUserId, lines.join('\n'), 'family');
 }
 
 export async function notifyHealthAbnormal(payload: HealthNotifyPayload) {
@@ -93,7 +110,7 @@ export async function notifyHealthAbnormal(payload: HealthNotifyPayload) {
   }
   const text = lines.join('\n');
 
-  const results = await Promise.allSettled(bindings.map((b) => pushLine(b.lineUserId, text)));
+  const results = await Promise.allSettled(bindings.map((b) => pushLine(b.lineUserId, text, 'family')));
   const failures = results.filter((result) => result.status === 'rejected');
   if (failures.length === results.length) {
     throw failures[0].reason;

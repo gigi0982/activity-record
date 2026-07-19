@@ -1,7 +1,8 @@
 import Link from 'next/link';
 import { getSiteConfig } from '@/config/sites';
+import { buildAssessmentScalesHref } from '@/lib/assessment-links';
 import { getCurrentUser } from '@/lib/session';
-import { getSiteNoticeBundle } from '@/lib/site-notices';
+import { compactReminderStatus, getCertificateStatusLabel, getSiteNoticeBundle } from '@/lib/site-notices';
 import { createSiteNotice, deleteSiteNotice } from './notice-actions';
 import {
   ClipboardList,
@@ -38,6 +39,9 @@ export default async function SiteDashboard({
   if (!siteConfig) return <div>據點不存在</div>;
   const [user, noticeBundle] = await Promise.all([getCurrentUser(), getSiteNoticeBundle(siteId)]);
   const canManageNotices = !!user && user.role === 'superAdmin';
+  const assessmentCenterHref = buildAssessmentScalesHref(siteId);
+  const assessmentFocusHref = (elderId: string, focus: string) =>
+    buildAssessmentScalesHref(siteId, { elderId, focus, edit: true });
 
   const today = new Date();
   const dateStr = today.toLocaleDateString('zh-TW', {
@@ -67,7 +71,7 @@ export default async function SiteDashboard({
         { href: `/${siteId}/elders/care-visits`, label: '關懷訪視紀錄', icon: ClipboardList },
         { href: `/${siteId}/elders/satisfaction-surveys`, label: '滿意度調查', icon: Heart },
         { href: `/${siteId}/elders/caregiver-burden-scales`, label: '照顧者負荷量表', icon: BarChart3 },
-        { href: `/${siteId}/elders/assessment-scales`, label: '長者評估量表', icon: FileSpreadsheet },
+        { href: assessmentCenterHref, label: '據點評估', icon: FileSpreadsheet },
       ],
     },
     {
@@ -131,11 +135,11 @@ export default async function SiteDashboard({
               公告與提醒
             </div>
             <p className="text-sm text-gray-500">
-              登入後彈窗會顯示這裡的公告，以及診斷書與關懷訪視的逾期提醒。
+              登入後彈窗會顯示公告、診斷書、關懷訪視，以及據點評估固定頻率的逾期提醒。
             </p>
           </div>
           <div className="rounded-full bg-gray-100 px-3 py-1 text-xs font-medium text-gray-600">
-            公告 {noticeBundle.manualNotices.length} 則 · 診斷書提醒 {noticeBundle.certificateReminders.length} 筆 · 關懷訪視提醒 {noticeBundle.careVisitReminders.length} 筆{noticeBundle.assessmentAlerts.length > 0 ? ` · 評估警示 ${noticeBundle.assessmentAlerts.length} 筆` : ''}
+            公告 {noticeBundle.manualNotices.length} 則 · 診斷書提醒 {noticeBundle.certificateReminders.length} 筆 · 關懷訪視提醒 {noticeBundle.careVisitReminders.length} 筆 · 定期評估逾期 {noticeBundle.assessmentFrequencyReminders.length} 筆{noticeBundle.assessmentAlerts.length > 0 ? ` · 等級警示 ${noticeBundle.assessmentAlerts.length} 筆` : ''}
           </div>
         </div>
 
@@ -169,7 +173,7 @@ export default async function SiteDashboard({
           </form>
         ) : null}
 
-        <div className="grid gap-4 xl:grid-cols-4">
+        <div className="grid gap-4 xl:grid-cols-5">
           <div className="space-y-3">
             <div className="flex items-center gap-2 text-sm font-semibold text-gray-700">
               <TriangleAlert className="h-4 w-4 text-red-600" />
@@ -183,7 +187,7 @@ export default async function SiteDashboard({
               noticeBundle.assessmentAlerts.map((alert) => (
                 <Link
                   key={alert.id}
-                  href={`/${siteId}/elders/${alert.elderId}`}
+                  href={assessmentFocusHref(alert.elderId, 'levelAlert')}
                   className={`block rounded-xl border px-4 py-3 ${
                     alert.tone === 'red'
                       ? 'border-red-300 bg-red-50'
@@ -198,7 +202,44 @@ export default async function SiteDashboard({
                       {alert.alertLabel}
                     </span>
                   </div>
-                  <div className="mt-1 text-sm text-red-700 font-medium">請盡快處理</div>
+                  <div className="mt-2 flex items-center justify-between gap-2 text-sm">
+                    <span className="text-red-700">需補資料</span>
+                    <span className="font-medium text-red-700">去補填</span>
+                  </div>
+                </Link>
+              ))
+            )}
+          </div>
+
+          <div className="space-y-3">
+            <div className="flex items-center gap-2 text-sm font-semibold text-gray-700">
+              <TriangleAlert className="h-4 w-4 text-red-600" />
+              定期評估逾期
+            </div>
+            {noticeBundle.assessmentFrequencyReminders.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-gray-200 px-4 py-6 text-sm text-gray-400">
+                目前沒有逾期的定期評估
+              </div>
+            ) : (
+              noticeBundle.assessmentFrequencyReminders.map((reminder) => (
+                <Link
+                  key={reminder.id}
+                  href={assessmentFocusHref(reminder.elderId, reminder.assessmentKind)}
+                  className="block rounded-xl border border-red-200 bg-red-50 px-4 py-3"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-gray-800">{reminder.elderName}</span>
+                    <span className="rounded-full bg-red-100 px-2 py-0.5 text-xs font-medium text-red-700">
+                      {reminder.assessmentLabel}
+                    </span>
+                  </div>
+                  <div className="mt-2 flex items-center justify-between gap-2">
+                    <span className="text-sm text-gray-600">期限 {reminder.nextDueDate}</span>
+                    <span className="text-sm font-medium text-red-700">去補填</span>
+                  </div>
+                  <div className="mt-2 text-sm font-medium text-red-700">
+                    {compactReminderStatus(reminder.statusLabel)}
+                  </div>
                 </Link>
               ))
             )}
@@ -263,18 +304,21 @@ export default async function SiteDashboard({
               noticeBundle.careVisitReminders.map((reminder) => (
                 <Link
                   key={reminder.id}
-                  href={`/${siteId}/elders/${reminder.elderId}`}
+                  href={assessmentFocusHref(reminder.elderId, 'careVisit')}
                   className="block rounded-xl border border-red-200 bg-red-50 px-4 py-3"
                 >
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-medium text-gray-800">{reminder.elderName}</span>
                     <span className="rounded-full bg-red-100 px-2 py-0.5 text-xs font-medium text-red-700">
-                      {reminder.statusLabel}
+                      {compactReminderStatus(reminder.statusLabel)}
                     </span>
                   </div>
-                  <div className="mt-1 text-sm text-gray-600">
-                    {reminder.intervalLabel}，應填日期 {reminder.nextDueDate}
-                    {reminder.latestVisitedAt ? `｜最近一次 ${reminder.latestVisitedAt}` : '｜目前尚未填寫'}
+                  <div className="mt-2 flex items-center justify-between gap-2 text-sm">
+                    <span className="text-gray-600">期限 {reminder.nextDueDate}</span>
+                    <span className="font-medium text-red-700">去補填</span>
+                  </div>
+                  <div className="mt-1 text-xs text-gray-500">
+                    {reminder.latestVisitedAt ? `最近 ${reminder.latestVisitedAt}` : '尚未填寫'}
                   </div>
                   {reminder.latestNote ? (
                     <div className="mt-1 text-xs text-gray-500 line-clamp-2">{reminder.latestNote}</div>
@@ -297,7 +341,7 @@ export default async function SiteDashboard({
               noticeBundle.certificateReminders.map((reminder) => (
                 <Link
                   key={reminder.id}
-                  href={`/${siteId}/elders/${reminder.elderId}`}
+                  href={assessmentFocusHref(reminder.elderId, 'certificate')}
                   className={`block rounded-xl border px-4 py-3 ${
                     reminder.tone === 'red'
                       ? 'border-red-200 bg-red-50'
@@ -313,11 +357,17 @@ export default async function SiteDashboard({
                           : 'bg-amber-100 text-amber-700'
                       }`}
                     >
-                      {reminder.statusLabel}
+                      {getCertificateStatusLabel(reminder)}
                     </span>
                   </div>
-                  <div className="mt-1 text-sm text-gray-600">
-                    文件日期 {reminder.documentDate}，到期日 {reminder.expiresAt}
+                  <div className="mt-2 flex items-center justify-between gap-2 text-sm">
+                    <span className="text-gray-600">期限 {reminder.expiresAt}</span>
+                    <span className={`font-medium ${reminder.tone === 'red' ? 'text-red-700' : 'text-amber-700'}`}>
+                      去更新
+                    </span>
+                  </div>
+                  <div className="mt-1 text-xs text-gray-500">
+                    {reminder.documentDate ? `文件 ${reminder.documentDate}` : '尚未登錄文件'}
                   </div>
                   {reminder.notes ? (
                     <div className="mt-1 text-xs text-gray-500">{reminder.notes}</div>

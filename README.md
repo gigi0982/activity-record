@@ -7,9 +7,8 @@
 | 目錄 | 說明 | 狀態 |
 |------|------|------|
 | [`新活動/`](新活動/) | **現行系統** — Next.js 16 + Supabase PostgreSQL + Prisma | ✅ 正式運行 |
-| [`care-centers/`](care-centers/) | 舊版系統 — Next.js 14 + Google Sheets | 已淘汰 |
-| [`server/`](server/) | 最初版後端 — Express + Google Sheets/Firestore | 已淘汰 |
-| [`google-apps-script/`](google-apps-script/) | 舊版 Google Sheets 輔助腳本 | 已淘汰 |
+
+舊版系統(`care-centers/`、`server/`、`google-apps-script/`)已於 2026-07-19 移除,需要時可從 git 歷史取回。
 
 ## 快速開始
 

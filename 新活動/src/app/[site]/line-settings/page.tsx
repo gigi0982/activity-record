@@ -307,7 +307,7 @@ export default async function LineSettingsPage({
 
 function getLineTestErrorMessage(reason?: string) {
   if (reason === 'missing-token') {
-    return '測試失敗：尚未設定 LINE_CHANNEL_ACCESS_TOKEN，請先在部署環境加入 LINE Messaging API token。';
+    return '測試失敗：尚未設定 LINE_FAMILY_CHANNEL_ACCESS_TOKEN，請先在部署環境加入 LINE Messaging API token。';
   }
   if (reason === 'send-failed') {
     return '測試失敗：LINE API 回應失敗，請確認 LINE User ID 是否正確、家屬是否已加入官方帳號好友、token 是否有效。';

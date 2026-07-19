@@ -19,8 +19,8 @@ const ACCOUNTING_TEXT_KEYWORDS = ['記帳', '發票', '收據', '支出', '收�
 export function getFamilyLineChannelConfig(): LineChannelConfig {
   return {
     purpose: 'family',
-    accessToken: process.env.LINE_FAMILY_CHANNEL_ACCESS_TOKEN ?? process.env.LINE_CHANNEL_ACCESS_TOKEN,
-    channelSecret: process.env.LINE_FAMILY_CHANNEL_SECRET ?? process.env.LINE_CHANNEL_SECRET,
+    accessToken: process.env.LINE_FAMILY_CHANNEL_ACCESS_TOKEN,
+    channelSecret: process.env.LINE_FAMILY_CHANNEL_SECRET,
   };
 }
 

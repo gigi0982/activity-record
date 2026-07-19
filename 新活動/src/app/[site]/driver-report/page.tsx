@@ -135,7 +135,7 @@ export default async function DriverReportPage({
       {sp.line === 'failed' ? (
         <div className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-700">
           {sp.reason === 'missing-token'
-            ? 'LINE 發送失敗：尚未設定 LINE_CHANNEL_ACCESS_TOKEN。'
+            ? 'LINE 發送失敗：尚未設定 LINE_DRIVER_CHANNEL_ACCESS_TOKEN。'
             : sp.reason === 'missing-recipient'
               ? 'LINE 發送失敗：請先新增司機 LINE 綁定。'
               : 'LINE 發送失敗：請確認 LINE User ID 與官方帳號設定。'}

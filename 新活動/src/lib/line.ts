@@ -15,7 +15,7 @@ export type LinePushChannel = 'family' | 'driver';
 const LINE_API = 'https://api.line.me/v2/bot/message/push';
 
 function getFamilyLineAccessToken() {
-  return process.env.LINE_FAMILY_CHANNEL_ACCESS_TOKEN ?? process.env.LINE_CHANNEL_ACCESS_TOKEN;
+  return process.env.LINE_FAMILY_CHANNEL_ACCESS_TOKEN;
 }
 
 function getDriverLineAccessToken() {
@@ -29,8 +29,8 @@ function getLineAccessToken(channel: LinePushChannel) {
 export class LineConfigurationError extends Error {
   constructor(channel: LinePushChannel = 'family') {
     const envNames = channel === 'driver'
-      ? 'LINE_DRIVER_CHANNEL_ACCESS_TOKEN, LINE_FAMILY_CHANNEL_ACCESS_TOKEN or LINE_CHANNEL_ACCESS_TOKEN'
-      : 'LINE_FAMILY_CHANNEL_ACCESS_TOKEN or LINE_CHANNEL_ACCESS_TOKEN';
+      ? 'LINE_DRIVER_CHANNEL_ACCESS_TOKEN or LINE_FAMILY_CHANNEL_ACCESS_TOKEN'
+      : 'LINE_FAMILY_CHANNEL_ACCESS_TOKEN';
     super(`${envNames} is not set`);
     this.name = 'LineConfigurationError';
   }

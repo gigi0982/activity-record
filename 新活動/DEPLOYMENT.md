@@ -34,14 +34,12 @@
 | `AUTH_PROVIDER` | 登入來源 | 預設 `local`；若要走 Supabase users REST 查詢，設為 `supabase`。 |
 | `SUPABASE_URL` | Supabase REST API URL | 僅 `AUTH_PROVIDER=supabase` 時需要。 |
 | `SUPABASE_SERVICE_ROLE_KEY` | Supabase service role key | 僅伺服器端使用，絕不可放在前端或公開文件。 |
-| `LINE_DRIVER_CHANNEL_ACCESS_TOKEN` | 司機通知 LINE Channel push message | 司機週薪、司機派車通知會優先使用；若未設定則退回使用家屬/舊版 Channel token。 |
-| `LINE_FAMILY_CHANNEL_ACCESS_TOKEN` | 家屬/健康通知 LINE Channel push message | 健康異常與家屬通知會優先使用；若未設定則退回使用 `LINE_CHANNEL_ACCESS_TOKEN`。 |
-| `LINE_FAMILY_CHANNEL_SECRET` | 家屬/健康通知 LINE webhook 簽章驗證 | 家屬 Channel webhook 啟用時需要；若未設定則退回使用 `LINE_CHANNEL_SECRET`。 |
+| `LINE_DRIVER_CHANNEL_ACCESS_TOKEN` | 司機通知 LINE Channel push message | 司機週薪、司機派車通知使用；若未設定則退回使用家屬 Channel token。 |
+| `LINE_FAMILY_CHANNEL_ACCESS_TOKEN` | 家屬/健康通知 LINE Channel push message | 健康異常與家屬通知使用。 |
+| `LINE_FAMILY_CHANNEL_SECRET` | 家屬/健康通知 LINE webhook 簽章驗證 | 家屬 Channel webhook 啟用時需要。 |
 | `LINE_ACCOUNTING_CHANNEL_ACCESS_TOKEN` | 記帳 LINE Channel reply/profile/image API | 記帳 Channel 用來回覆訊息、取得使用者名稱與讀取發票照片。 |
 | `LINE_ACCOUNTING_CHANNEL_SECRET` | 記帳 LINE webhook 簽章驗證 | 記帳 Channel webhook 啟用時需要。 |
 | `LINE_ACCOUNTING_USER_IDS` | 記帳 LINE 白名單 | 以逗號分隔可建立待確認記帳草稿的 LINE User ID。 |
-| `LINE_CHANNEL_ACCESS_TOKEN` | 舊版 LINE Channel push message | 保留給舊設定相容；建議逐步改用 `LINE_FAMILY_CHANNEL_ACCESS_TOKEN`。 |
-| `LINE_CHANNEL_SECRET` | 舊版 LINE webhook 簽章驗證 | 保留給舊設定相容；建議逐步改用 `LINE_FAMILY_CHANNEL_SECRET`。 |
 | `LINE_ADMIN_URL` | LINE 官方帳號加入連結 | 未設定時會使用預設官方帳號連結。 |
 | `PUBLIC_APP_URL` | 系統公開網址 | 建議設為 `https://new-activity-nine.vercel.app`，用於 LINE 訊息連結。 |
 | `NEXT_PUBLIC_APP_URL` | 公開網址備援 | 若未設定 `PUBLIC_APP_URL`，司機週薪 LINE 連結會依序使用此值或 Vercel URL。 |

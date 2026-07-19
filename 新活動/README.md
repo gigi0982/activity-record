@@ -1,6 +1,6 @@
 # 新活動系統 — Next.js + Supabase 全新架構
 
-失智據點活動紀錄系統的方案 A 重寫版。原專案請見 `care-centers/`（Next.js 14 + Google Sheets）。
+失智據點活動紀錄系統的方案 A 重寫版。舊版（Next.js 14 + Google Sheets）已移除，需要時可從 git 歷史取回 `care-centers/`。
 
 ## 技術棧
 - **Next.js 16** (App Router, Server Components, Server Actions, Turbopack)

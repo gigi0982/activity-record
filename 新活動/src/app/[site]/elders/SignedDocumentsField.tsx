@@ -8,10 +8,8 @@ import { AlertTriangle, CalendarClock, CheckCircle2, FileSignature, ImageIcon, T
 import { SubmitButton } from '@/components/SubmitButton';
 import { compressImageToDataUrl } from '@/lib/client-image';
 import {
-  ATTACHMENT_PDF2_DOCUMENT_TYPE,
   PORTRAIT_CONSENT_DOCUMENT_TYPE,
   SIGNED_DOCUMENT_DEFINITIONS,
-  SERVICE_APPLICATION_DOCUMENT_TYPE,
   buildSignedDocumentHref,
   getSignedDocumentDefinition,
   hasSignedDocumentForYear,

@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { type FormEvent, useActionState, useEffect, useMemo, useRef, useState } from 'react';
+import { type FormEvent, useActionState, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CalendarDays, ImagePlus, RotateCcw, Save, Trash2 } from 'lucide-react';
 import { SubmitButton } from '@/components/SubmitButton';
 import { compressImageToDataUrl } from '@/lib/client-image';
@@ -143,6 +143,21 @@ export function ActivityForm({
     hasUnsavedChangesRef.current = false;
   }, [draftStorageKey, formState.errorMessage, formState.responseId, formState.saved]);
 
+  const persistDraft = useCallback(() => {
+    if (!draftStorageKey || !formRef.current) return;
+    const draft = buildActivityDraft(formRef.current, {
+      activityDate,
+      activityTime,
+      topic,
+      leader,
+      coLeader,
+      recorder,
+      participants,
+      photos,
+    });
+    writeActivityDraft(draftStorageKey, draft, setDraftWarning);
+  }, [draftStorageKey, activityDate, activityTime, topic, leader, coLeader, recorder, participants, photos]);
+
   useEffect(() => {
     if (!draftStorageKey) return;
     if (!didPersistControlledStateRef.current) {
@@ -151,7 +166,7 @@ export function ActivityForm({
     }
     persistDraft();
     hasUnsavedChangesRef.current = true;
-  }, [activityDate, activityTime, topic, leader, coLeader, recorder, participants, photos, draftStorageKey]);
+  }, [draftStorageKey, persistDraft]);
 
   useEffect(() => {
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
@@ -204,21 +219,6 @@ export function ActivityForm({
       window.removeEventListener('popstate', handlePopState);
     };
   }, []);
-
-  function persistDraft() {
-    if (!draftStorageKey || !formRef.current) return;
-    const draft = buildActivityDraft(formRef.current, {
-      activityDate,
-      activityTime,
-      topic,
-      leader,
-      coLeader,
-      recorder,
-      participants,
-      photos,
-    });
-    writeActivityDraft(draftStorageKey, draft, setDraftWarning);
-  }
 
   function handleFormChange() {
     hasUnsavedChangesRef.current = true;

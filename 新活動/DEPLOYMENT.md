@@ -117,6 +117,7 @@ curl -X POST https://new-activity-nine.vercel.app/api/line/assign-driver \
 npm audit
 npx tsc --noEmit
 npm run lint
+npm run test
 npm run build
 ```
 

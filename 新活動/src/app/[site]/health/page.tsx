@@ -9,6 +9,7 @@ import {
   TabletSmartphone,
 } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
+import { getCheckedInElderIds } from '@/lib/quick-registration';
 import { todayTW } from '@/lib/utils';
 import { SubmitButton } from '@/components/SubmitButton';
 import { createHealthRecord, deleteHealthRecord } from './actions';
@@ -59,11 +60,14 @@ export default async function HealthPage({
   const selectedDateValue = parseDateInput(selectedDate);
   if (!selectedDateValue) throw new Error('日期格式錯誤');
 
-  const [elders, slotRecords, records] = await Promise.all([
-    prisma.elder.findMany({
-      where: { siteId, isActive: true },
-      select: { id: true, name: true },
-      orderBy: { name: 'asc' },
+  const [attendanceActivities, slotRecords, records] = await Promise.all([
+    prisma.activity.findMany({
+      where: { siteId, date: selectedDateValue, time: selectedSlot },
+      select: {
+        time: true,
+        createdBy: true,
+        participants: { select: { elderId: true, notes: true } },
+      },
     }),
     prisma.healthRecord.findMany({
       where: { siteId, date: selectedDateValue, time: selectedSlot },
@@ -102,6 +106,14 @@ export default async function HealthPage({
     }),
   ]);
 
+  const attendeeIds = getCheckedInElderIds(attendanceActivities, selectedSlot);
+  const elders = attendeeIds.length
+    ? await prisma.elder.findMany({
+        where: { siteId, isActive: true, id: { in: attendeeIds } },
+        select: { id: true, name: true },
+        orderBy: { name: 'asc' },
+      })
+    : [];
   const recordByElderId = new Map(slotRecords.map((record) => [record.elderId, record]));
   const firstUnrecorded = elders.find((elder) => !recordByElderId.has(elder.id));
   const selectedElder =
@@ -185,7 +197,7 @@ export default async function HealthPage({
       <HealthTimeControls siteId={siteId} selectedDate={selectedDate} selectedSlot={selectedSlot} />
 
       <div className="mb-4 grid grid-cols-3 gap-3">
-        <Stat label="長者人數" value={`${elders.length} 位`} />
+        <Stat label="報到人數" value={`${elders.length} 位`} />
         <Stat label="已登記" value={`${completedCount} 位`} />
         <Stat label="異常提醒" value={`${abnormalCount} 筆`} highlight={abnormalCount > 0} />
       </div>
@@ -262,7 +274,7 @@ export default async function HealthPage({
         </form>
       ) : (
         <div className="mb-4 rounded-xl bg-white p-8 text-center text-sm text-gray-500 shadow-sm">
-          尚無長者，請先建立長者名單。
+          {selectedDate} {selectedSlot}尚無報到的長者，請先到「快速登記」完成報到後再回來量測。
         </div>
       )}
 

@@ -8,6 +8,7 @@ import {
   buildLunchReconciliation,
   buildQuickTransportSelectionSets,
   buildQuickSlotStatusMap,
+  getCheckedInElderIds,
   buildQuickRegistrationRows,
   countQuickBillableTransportTrips,
   formatQuickMealSourceMarker,
@@ -208,6 +209,25 @@ describe('quick registration transport trip planning', () => {
       );
 
       assert.deepEqual([...statuses.entries()], [['elder-3', 'regular']]);
+    });
+
+    it('getCheckedInElderIds keeps 實到/欠卡 and drops 待確認(pending)', () => {
+      const checkedIn = getCheckedInElderIds(
+        [
+          {
+            time: AM_LABEL,
+            createdBy: QUICK_AUTO_CREATED_BY,
+            participants: [
+              { elderId: 'elder-1', notes: quickParticipantStatusMarker('regular') },
+              { elderId: 'elder-2', notes: quickParticipantStatusMarker('unpaid') },
+              { elderId: 'elder-3', notes: quickParticipantStatusMarker('pending') },
+            ],
+          },
+        ],
+        AM_LABEL
+      );
+
+      assert.deepEqual(checkedIn.sort(), ['elder-1', 'elder-2']);
     });
 
     it('only targets quick-created activities during sync cleanup', () => {

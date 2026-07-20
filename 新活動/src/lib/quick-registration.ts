@@ -219,6 +219,16 @@ export function buildQuickSlotStatusMap(
   return statuses;
 }
 
+// 實到(regular)與欠卡(unpaid)都代表當日有報到；pending 為待確認/未報到,不算出席。
+export function getCheckedInElderIds(
+  activities: QuickRegistrationActivityInput[],
+  time: string
+) {
+  return [...buildQuickSlotStatusMap(activities, time)]
+    .filter(([, status]) => status === 'regular' || status === 'unpaid')
+    .map(([elderId]) => elderId);
+}
+
 function isQuickAutoCreatedActivity(activity: { createdBy?: string | null }) {
   return activity.createdBy === QUICK_AUTO_CREATED_BY;
 }

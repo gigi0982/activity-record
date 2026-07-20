@@ -4,6 +4,8 @@ import {
   ASSESSMENT_FREQUENCY_MONTHS,
   buildAssessmentFrequencyReminders,
   getAssessmentFrequencyReminder,
+  groupAssessmentFrequencyReminders,
+  type AssessmentFrequencyReminder,
 } from './elder-assessment-reminders';
 
 describe('elder assessment frequency reminders', () => {
@@ -86,5 +88,40 @@ describe('elder assessment frequency reminders', () => {
         },
       ]
     );
+  });
+
+  it('groups multiple overdue assessments of the same elder into one card', () => {
+    const reminder = (kind: string, label: string, dueDate: string, statusLabel: string) =>
+      ({
+        id: `assessment-frequency-elder-1-${kind}`,
+        elderId: 'elder-1',
+        elderName: '吳素香',
+        assessmentKind: kind,
+        assessmentLabel: label,
+        latestAssessedAt: null,
+        nextDueDate: dueDate,
+        intervalMonths: 6,
+        intervalLabel: '半年',
+        statusLabel,
+        tone: 'red',
+      }) as AssessmentFrequencyReminder;
+
+    const grouped = groupAssessmentFrequencyReminders([
+      reminder('adl', 'ADL', '2026-06-01', '已逾期 49 天'),
+      reminder('cdr', 'CDR', '2026-06-01', '已逾期 49 天'),
+      reminder('iadl', 'IADL', '2026-06-01', '已逾期 49 天'),
+      { ...reminder('adl', 'ADL', '2026-06-01', '已逾期 12 天'), elderId: 'elder-2', elderName: '林阿蔭' },
+    ]);
+
+    assert.equal(grouped.length, 2);
+    assert.equal(grouped[0].elderName, '吳素香');
+    assert.deepEqual(
+      grouped[0].items.map((item) => item.assessmentLabel),
+      ['ADL', 'CDR', 'IADL']
+    );
+    assert.equal(grouped[0].focusKind, 'adl');
+    assert.equal(grouped[0].earliestDueDate, '2026-06-01');
+    assert.equal(grouped[1].elderName, '林阿蔭');
+    assert.equal(grouped[1].items.length, 1);
   });
 });

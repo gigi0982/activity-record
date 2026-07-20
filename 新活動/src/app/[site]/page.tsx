@@ -3,6 +3,7 @@ import { getSiteConfig } from '@/config/sites';
 import { buildAssessmentScalesHref } from '@/lib/assessment-links';
 import { getCurrentUser } from '@/lib/session';
 import { compactReminderStatus, getCertificateStatusLabel, getSiteNoticeBundle } from '@/lib/site-notices';
+import { groupAssessmentFrequencyReminders } from '@/lib/elder-assessment-reminders';
 import { createSiteNotice, deleteSiteNotice } from './notice-actions';
 import {
   ClipboardList,
@@ -42,6 +43,10 @@ export default async function SiteDashboard({
   const assessmentCenterHref = buildAssessmentScalesHref(siteId);
   const assessmentFocusHref = (elderId: string, focus: string) =>
     buildAssessmentScalesHref(siteId, { elderId, focus, edit: true });
+
+  const groupedAssessmentReminders = groupAssessmentFrequencyReminders(
+    noticeBundle.assessmentFrequencyReminders
+  );
 
   const today = new Date();
   const dateStr = today.toLocaleDateString('zh-TW', {
@@ -216,29 +221,34 @@ export default async function SiteDashboard({
               <TriangleAlert className="h-4 w-4 text-red-600" />
               定期評估逾期
             </div>
-            {noticeBundle.assessmentFrequencyReminders.length === 0 ? (
+            {groupedAssessmentReminders.length === 0 ? (
               <div className="rounded-xl border border-dashed border-gray-200 px-4 py-6 text-sm text-gray-400">
                 目前沒有逾期的定期評估
               </div>
             ) : (
-              noticeBundle.assessmentFrequencyReminders.map((reminder) => (
+              groupedAssessmentReminders.map((group) => (
                 <Link
-                  key={reminder.id}
-                  href={assessmentFocusHref(reminder.elderId, reminder.assessmentKind)}
+                  key={group.elderId}
+                  href={assessmentFocusHref(group.elderId, group.focusKind)}
                   className="block rounded-xl border border-red-200 bg-red-50 px-4 py-3"
                 >
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-medium text-gray-800">{reminder.elderName}</span>
-                    <span className="rounded-full bg-red-100 px-2 py-0.5 text-xs font-medium text-red-700">
-                      {reminder.assessmentLabel}
-                    </span>
+                    <span className="font-medium text-gray-800">{group.elderName}</span>
+                    {group.items.map((item) => (
+                      <span
+                        key={item.assessmentKind}
+                        className="rounded-full bg-red-100 px-2 py-0.5 text-xs font-medium text-red-700"
+                      >
+                        {item.assessmentLabel}
+                      </span>
+                    ))}
                   </div>
                   <div className="mt-2 flex items-center justify-between gap-2">
-                    <span className="text-sm text-gray-600">期限 {reminder.nextDueDate}</span>
+                    <span className="text-sm text-gray-600">期限 {group.earliestDueDate}</span>
                     <span className="text-sm font-medium text-red-700">去補填</span>
                   </div>
                   <div className="mt-2 text-sm font-medium text-red-700">
-                    {compactReminderStatus(reminder.statusLabel)}
+                    {compactReminderStatus(group.statusLabel)}
                   </div>
                 </Link>
               ))

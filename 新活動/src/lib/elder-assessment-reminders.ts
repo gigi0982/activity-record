@@ -131,3 +131,39 @@ export function buildAssessmentFrequencyReminders({
     })
     .sort((a, b) => a.nextDueDate.localeCompare(b.nextDueDate) || a.assessmentLabel.localeCompare(b.assessmentLabel));
 }
+
+export type GroupedAssessmentFrequencyReminder = {
+  elderId: string;
+  elderName: string;
+  earliestDueDate: string;
+  statusLabel: string;
+  focusKind: AssessmentFrequencyKind;
+  items: { assessmentKind: AssessmentFrequencyKind; assessmentLabel: string }[];
+};
+
+// 同一位長者可能同時逾期多項評估,儀表板依長者收合成一張卡片,避免同一人洗版整欄。
+export function groupAssessmentFrequencyReminders(
+  reminders: AssessmentFrequencyReminder[]
+): GroupedAssessmentFrequencyReminder[] {
+  const groups = new Map<string, GroupedAssessmentFrequencyReminder>();
+  // reminders 已依到期日升冪排序,故各組第一筆即為最早到期(最逾期)那項。
+  for (const reminder of reminders) {
+    const existing = groups.get(reminder.elderId);
+    if (existing) {
+      existing.items.push({
+        assessmentKind: reminder.assessmentKind,
+        assessmentLabel: reminder.assessmentLabel,
+      });
+      continue;
+    }
+    groups.set(reminder.elderId, {
+      elderId: reminder.elderId,
+      elderName: reminder.elderName,
+      earliestDueDate: reminder.nextDueDate,
+      statusLabel: reminder.statusLabel,
+      focusKind: reminder.assessmentKind,
+      items: [{ assessmentKind: reminder.assessmentKind, assessmentLabel: reminder.assessmentLabel }],
+    });
+  }
+  return [...groups.values()];
+}

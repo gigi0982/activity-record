@@ -3301,3 +3301,80 @@ npm run migrate:activity-photos -- --limit 50    # 分批搬
 ## 建議的後續
 
 下一個值得處理的是**長者簽名文件**——目前以 base64 存在 `audit_logs.metadata`。我這輪已經讓長者名單頁不再讀取它們(改在 SQL 端萃取摘要),但檔案本身還在資料庫。同一套 Storage 機制可以直接沿用(`buildStorageObjectPath` 已支援 PDF)。要處理的話跟我說。
+
+**You:** <ide_opened_file>The user opened the file /Users/feng/Downloads/活動紀錄/新活動/.env in the IDE. This may or may not be related to the current task.</ide_opened_file>
+要處理
+
+**Claude:** 先盤查簽名文件的實際規模與上傳流程:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && grep -rn "elder.signed_document_upload\|elder.service_application" src/app/\[site\]/elders/actions.ts | head -8; echo "==`
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && sed -n '685,745p' src/app/\[site\]/elders/actions.ts`
+
+**Claude:** 等等——上傳時 `metadata` 存的是**單一物件**,不是陣列。我先前那段 SQL 假設它是陣列,這可能是我引入的 bug。立刻驗證:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && cat > shape-tmp.ts << 'EOF' import { PrismaClient } from '@prisma/client'; const prisma = new PrismaClient(); async funct`
+
+**Claude:** 抓到了——目前資料庫**還沒有任何簽名文件紀錄**(所以線上沒受影響),但我先前那段 SQL 確實有 bug:`metadata` 是單一物件,被我當成陣列處理,一旦有人上傳簽名文件就會全部顯示「尚未完成」。先修掉:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && python3 - << 'PY' p='src/app/[site]/elders/page.tsx' s=open(p).read() old=""" FROM jsonb_array_elements( CASE WHEN jsonb_`
+
+**Claude:** Now make signed document uploads write to Storage instead of base64. 先看照片解析與其他上傳點:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && grep -n "function parseSignedDocumentPhotos" -A 18 src/app/\[site\]/elders/actions.ts; echo "=== 其他存 base64 的上傳 ==="; gre`
+
+**Claude:** 簽名文件單筆最大 3MB。但這裡有個**隱私考量**必須先確認:活動照片放 public bucket 還好,**簽名同意書含個人簽名與資料,不該讓拿到 URL 的人都能看**。先看目前怎麼呈現:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && grep -rn "photos" src/app/\[site\]/elders/SignedDocumentsField.tsx | head -8; echo "=== 其他渲染簽名照片處 ==="; grep -rln "signed`
+
+**Claude:** 只有一處渲染,改動範圍可控。因為簽名同意書屬敏感個資,我用 **private bucket + 簽名連結**(不是公開 bucket),先擴充 Storage 工具:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && cat >> src/lib/supabase-storage.ts << 'EOF' // 簽名文件含個人簽名與個資，放私有 bucket，讀取時才產生有效期限的簽名連結， // 避免像公開 bucket 那樣「拿到網址就能永久看」。 ex`
+
+**Claude:** Now make the upload write to the private bucket:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && python3 - << 'PY' p='src/app/[site]/elders/actions.ts' s=open(p).read() old="""function parseSignedDocumentPhotos(formDat`
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && python3 - << 'PY' p='src/app/[site]/elders/actions.ts' s=open(p).read() anchor="import { requireUser } from '@/lib/sessio`
+
+**Claude:** Now resolve storage refs to signed URLs at render time:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && grep -n "isPhotoValue" -A 6 src/lib/elder-signed-documents.ts | head -10; echo "=== 詳情頁如何取得 records ==="; grep -n "signed`
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && python3 - << 'PY' p='src/lib/elder-signed-documents.ts' s=open(p).read() old="""function isPhotoValue(value: unknown): va`
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && npm run lint 2>&1 | grep -v "npm notice" | tail -4; npm test 2>&1 | grep -E "^ℹ (tests|pass|fail)"; npm run build 2>&1 |`
+
+**Claude:** Now create the private bucket and test the full private-document path end-to-end:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && python3 - << 'PY' import re,urllib.request,json env=open('.env').read() def g(k): m=re.search(rf'^{k}\s*=\s*"?([^"\n]*)"?`
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && cat > privtest-tmp.ts << 'EOF' import { ELDER_DOCUMENT_BUCKET, buildStorageObjectPath, createSignedUrl, deleteFromSupabas`
+
+**Claude:** 隱私控制確認有效:公開網址被拒(400),只有短效簽名連結能讀。部署:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄" && git add -A && git commit -q -m "feat: store elder signed documents in a private Storage bucket Signed consent forms contain p`
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄" && timeout 120 npx vercel alias set new-activity-nine-kunz458l9-fengs-projects-48babfe6.vercel.app new-activity-nine.vercel.app`
+
+**Claude:** 已部署上線,`database: ok`。
+
+## 簽名文件改用私有 Storage
+
+**盤查後的重要發現**:資料庫裡目前**還沒有任何簽名文件**(0 筆),所以沒有東西需要搬移——這項工作的價值是**防止未來再次撐爆資料庫**(每筆最多 3MB,幾百位長者累積下來會是 GB 等級)。
+
+**和活動照片不同,這裡我用了 private bucket。** 簽名同意書含個人簽名與個資,放公開 bucket 等於「拿到網址的人都能永久查看」,不適合。改用:
+- 私有 bucket `elder-documents`(已建立)
+- 資料庫只存 `storage://` 參照
+- 顯示時才產生 **10 分鐘有效的簽名連結**
+
+實測驗證存取控制確實生效:
+
+```
+✓ 上傳到私有 bucket
+✓ 公開網址被拒 (HTTP 400)      ← 確認外人拿到路徑也看不到
+✓ 簽名連結讀取 (HTTP 200)      ← 系統內正常顯示
+✓ data URL 不受影響             ← 舊資料相容
+```
+
+## 順手抓到我自己造成的 bug
+
+過程中發現**上一輪我引入的錯誤**:為了降低 egress,我把長者名單的簽名狀態查詢改成 jsonb 萃取,但假設了 `metadata` 是**陣列**——實際上每筆上傳存的是**單一物件**。這會讓所有簽名文件都顯示成「尚未完成」。
+
+還好目前沒有任何簽名資料,線上沒有受影響,但這個 bug 會在第一位使用者上傳時就爆發。已修正為兩種格式都能解析。
+
+## 目前整體狀態
+
+| 項目 | 狀態 |
+|---|---|
+| 資料庫大小 | 27 MB(原 308 MB,額度 5.4%) |
+| 活動照片 | 1134 張全在公開 Storage,CDN 一年快取 |
+| 簽名文件 | 新上傳自動進私有 bucket + 簽名連結 |
+| Egress 熱點 | 4 處已修(活動列表、快速登記、發票草稿、長者名單) |
+| 驗證 | tsc / lint 0 問題、140 測試全過、正式站健康 |
+
+還有一個同性質的項目沒動:**LINE 發票草稿的照片**(`LineReceiptDraft.imageDataUrl`,單張最大 3MB)。我這輪已把該頁改成分頁降低讀取量,但檔案本身仍在資料庫。同一套私有 bucket 機制可以直接沿用——要處理的話跟我說。

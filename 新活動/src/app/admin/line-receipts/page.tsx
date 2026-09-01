@@ -5,6 +5,7 @@ import { FinanceType } from '@prisma/client';
 import { BackLink } from '@/components/BackLink';
 import { Pagination } from '@/components/Pagination';
 import { normalizePage } from '@/lib/pagination';
+import { resolvePhotoForDisplay } from '@/lib/supabase-storage';
 import { getAllSites } from '@/config/sites';
 import { EXPENSE_CATEGORIES, INCOME_CATEGORIES } from '@/lib/line-receipt-draft';
 import { prisma } from '@/lib/prisma';
@@ -40,6 +41,15 @@ export default async function AdminLineReceiptsPage({
     skip: (page - 1) * PAGE_SIZE,
     take: PAGE_SIZE,
   });
+  // 私有 bucket 的憑證照片在這裡換成短效簽名連結才能顯示（舊的 base64 原樣保留）。
+  const imageUrlByDraftId = new Map(
+    await Promise.all(
+      drafts.map(async (draft) => [
+        draft.id,
+        draft.imageDataUrl ? await resolvePhotoForDisplay(draft.imageDataUrl) : null,
+      ] as const)
+    )
+  );
   const today = new Date().toISOString().slice(0, 10);
 
   return (
@@ -117,10 +127,10 @@ export default async function AdminLineReceiptsPage({
                       <div className="mt-1 break-all font-mono text-xs text-gray-500">{draft.lineUserId}</div>
                     </div>
 
-                    {draft.imageDataUrl ? (
-                      <a href={draft.imageDataUrl} target="_blank" rel="noreferrer" className="block overflow-hidden rounded-2xl border border-gray-200 bg-gray-50">
+                    {imageUrlByDraftId.get(draft.id) ? (
+                      <a href={imageUrlByDraftId.get(draft.id) ?? undefined} target="_blank" rel="noreferrer" className="block overflow-hidden rounded-2xl border border-gray-200 bg-gray-50">
                         {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img src={draft.imageDataUrl} alt="LINE 發票照片" className="max-h-80 w-full object-contain" />
+                        <img src={imageUrlByDraftId.get(draft.id) ?? undefined} alt="LINE 發票照片" className="max-h-80 w-full object-contain" />
                       </a>
                     ) : draft.messageType === 'image' ? (
                       <div className="flex min-h-40 items-center justify-center rounded-2xl border border-dashed border-gray-300 bg-gray-50 text-sm text-gray-500">

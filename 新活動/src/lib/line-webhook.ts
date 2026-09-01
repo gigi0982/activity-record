@@ -3,6 +3,14 @@ import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { parseLineReceiptText } from '@/lib/line-receipt-draft';
 import { parseLineBindingCodeInput } from '@/lib/line-binding-code';
+import {
+  ELDER_DOCUMENT_BUCKET,
+  buildStorageObjectPath,
+  isSupabaseStorageConfigured,
+  parseDataUrl,
+  toStorageRef,
+  uploadToSupabaseStorage,
+} from '@/lib/supabase-storage';
 
 export type LineWebhookPurpose = 'family' | 'accounting';
 
@@ -126,6 +134,24 @@ async function createTextReceiptDraft({
   });
 }
 
+async function storeReceiptImage(imageDataUrl: string | null) {
+  if (!imageDataUrl || !isSupabaseStorageConfigured()) return imageDataUrl;
+  const parsed = parseDataUrl(imageDataUrl);
+  if (!parsed) return imageDataUrl;
+  try {
+    const objectPath = buildStorageObjectPath('line-receipts', parsed.contentType);
+    await uploadToSupabaseStorage({
+      bucket: ELDER_DOCUMENT_BUCKET,
+      objectPath,
+      bytes: parsed.bytes,
+      contentType: parsed.contentType,
+    });
+    return toStorageRef(ELDER_DOCUMENT_BUCKET, objectPath);
+  } catch {
+    return imageDataUrl;
+  }
+}
+
 async function createImageReceiptDraft({
   userId,
   displayName,
@@ -144,7 +170,9 @@ async function createImageReceiptDraft({
       displayName,
       messageType: 'image',
       messageId,
-      imageDataUrl,
+      // 發票/收據屬財務憑證，存進私有 bucket，欄位只保留參照；
+      // Storage 不可用時退回內嵌 base64，避免收不到家屬傳來的憑證。
+      imageDataUrl: await storeReceiptImage(imageDataUrl),
       suggestedType: 'expense',
     },
   });

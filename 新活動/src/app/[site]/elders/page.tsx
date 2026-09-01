@@ -9,9 +9,10 @@ import {
   normalizeIadlAssessmentRecords,
 } from '@/lib/elder-assessment';
 import {
-  hasSignedDocumentForYear,
-  latestSignedDocumentRecord,
-  normalizeSignedDocumentRecords,
+  hasSignedDocumentSummaryForYear,
+  latestSignedDocumentSummary,
+  normalizeSignedDocumentSummaries,
+  type SignedDocumentSummary,
   SERVICE_APPLICATION_DOCUMENT_TYPE,
 } from '@/lib/elder-signed-documents';
 import { FileSpreadsheet, Search, SlidersHorizontal, UserPlus, Users } from 'lucide-react';
@@ -134,25 +135,34 @@ export default async function EldersPage({
   const elderIds = elders.map((elder) => elder.id);
   const signedApplicationLogs =
     elderIds.length > 0
-      ? await prisma.auditLog.findMany({
-          where: {
-            siteId,
-            targetType: {
-              in: SIGNED_TARGET_TYPES,
-            },
-            targetId: { in: elderIds },
-          },
-          select: {
-            targetType: true,
-            targetId: true,
-            createdAt: true,
-            metadata: true,
-          },
-          orderBy: { createdAt: 'desc' },
-        })
+      ? // 簽名照片(base64)存在 metadata 內，清單只需要「型別/簽名日期」，
+        // 因此在 SQL 端就把照片剝除，只回傳輕量摘要，避免整包影像傳出。
+        await prisma.$queryRaw<
+          { targetType: string; targetId: string; createdAt: Date; summary: unknown }[]
+        >`
+          SELECT
+            target_type AS "targetType",
+            target_id   AS "targetId",
+            created_at  AS "createdAt",
+            (
+              SELECT jsonb_agg(jsonb_build_object(
+                'documentType', elem->'documentType',
+                'signedAt',     elem->'signedAt',
+                'photoCount',   jsonb_array_length(COALESCE(elem->'photos', '[]'::jsonb))
+              ))
+              FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(metadata) = 'array' THEN metadata ELSE '[]'::jsonb END
+              ) elem
+            ) AS summary
+          FROM audit_logs
+          WHERE site_id = ${siteId}
+            AND target_type = ANY(${SIGNED_TARGET_TYPES}::text[])
+            AND target_id = ANY(${elderIds}::uuid[])
+          ORDER BY created_at DESC
+        `
       : [];
   const signedPdfDateByElderId = new Map<string, string>();
-  const uploadedSignedRecordsByElderId = new Map<string, ReturnType<typeof normalizeSignedDocumentRecords>>();
+  const uploadedSignedRecordsByElderId = new Map<string, SignedDocumentSummary[]>();
   for (const log of signedApplicationLogs) {
     if (!log.targetId) continue;
     if (log.targetType === 'elder.service_application_signed_pdf') {
@@ -161,10 +171,10 @@ export default async function EldersPage({
       continue;
     }
     const current = uploadedSignedRecordsByElderId.get(log.targetId) || [];
-    uploadedSignedRecordsByElderId.set(
-      log.targetId,
-      normalizeSignedDocumentRecords([...current, log.metadata])
-    );
+    uploadedSignedRecordsByElderId.set(log.targetId, [
+      ...current,
+      ...normalizeSignedDocumentSummaries(log.summary),
+    ]);
   }
   const elderItems: ElderListItem[] = elders.map((elder) => {
     const emergency =
@@ -176,7 +186,7 @@ export default async function EldersPage({
     const latestIadl = normalizeIadlAssessmentRecords(elder.iadlAssessmentRecords)[0] || null;
     const signedDocumentRecords = uploadedSignedRecordsByElderId.get(elder.id) || [];
     const latestUploadedSignedDocument =
-      latestSignedDocumentRecord(signedDocumentRecords, SERVICE_APPLICATION_DOCUMENT_TYPE);
+      latestSignedDocumentSummary(signedDocumentRecords, SERVICE_APPLICATION_DOCUMENT_TYPE);
     const latestSignedPdfDate = signedPdfDateByElderId.get(elder.id) || null;
     const signedApplicationDate =
       latestUploadedSignedDocument && latestSignedPdfDate
@@ -186,7 +196,7 @@ export default async function EldersPage({
         : latestUploadedSignedDocument?.signedAt || latestSignedPdfDate;
     const hasCurrentYearSignedDocument =
       Boolean(latestSignedPdfDate?.startsWith(`${currentYear}-`)) ||
-      hasSignedDocumentForYear(signedDocumentRecords, SERVICE_APPLICATION_DOCUMENT_TYPE, currentYear);
+      hasSignedDocumentSummaryForYear(signedDocumentRecords, SERVICE_APPLICATION_DOCUMENT_TYPE, currentYear);
 
     return {
       id: elder.id,

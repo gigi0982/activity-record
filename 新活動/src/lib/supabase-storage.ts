@@ -67,6 +67,8 @@ export async function uploadToSupabaseStorage({
   const response = await fetch(`${url}/storage/v1/object/${bucket}/${objectPath}`, {
     method: 'POST',
     headers: {
+      // 新格式金鑰(sb_secret_…)需要 apikey 標頭；舊的 JWT 金鑰兩種都接受。
+      apikey: serviceKey,
       Authorization: `Bearer ${serviceKey}`,
       'Content-Type': contentType,
       // 一年快取：檔名帶時間戳與亂數，內容不會被覆寫，因此可以長時間快取。
@@ -92,7 +94,7 @@ export async function deleteFromSupabaseStorage(bucket: string, objectPath: stri
   const { url, serviceKey } = getStorageConfig();
   const response = await fetch(`${url}/storage/v1/object/${bucket}/${objectPath}`, {
     method: 'DELETE',
-    headers: { Authorization: `Bearer ${serviceKey}` },
+    headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` },
   });
   return response.ok;
 }

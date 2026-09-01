@@ -149,3 +149,43 @@ export function hasSignedDocumentForYear(
   const prefix = `${year}-`;
   return records.some((record) => record.documentType === documentType && record.signedAt.startsWith(prefix));
 }
+
+/**
+ * 只保留判斷「是否已簽、何時簽」所需的欄位。
+ * 簽名照片以 base64 存在 audit_logs.metadata，列表頁若整包讀出會產生大量 egress，
+ * 因此清單類查詢改用這個輕量結構（由 SQL 端萃取，照片完全不離開資料庫）。
+ */
+export type SignedDocumentSummary = {
+  documentType: SignedDocumentType;
+  signedAt: string;
+};
+
+export function normalizeSignedDocumentSummaries(value: unknown): SignedDocumentSummary[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((entry) => {
+    const record = asRecord(entry);
+    if (!record) return [];
+    const { documentType, signedAt, photoCount } = record;
+    if (!isSignedDocumentType(documentType) || typeof signedAt !== 'string') return [];
+    // 沒有照片的紀錄在完整版也會被濾掉，這裡維持一致。
+    if (typeof photoCount === 'number' && photoCount <= 0) return [];
+    return [{ documentType, signedAt }];
+  });
+}
+
+export function hasSignedDocumentSummaryForYear(
+  summaries: SignedDocumentSummary[],
+  documentType: SignedDocumentType,
+  year: number
+) {
+  return summaries.some(
+    (summary) => summary.documentType === documentType && summary.signedAt.startsWith(`${year}-`)
+  );
+}
+
+export function latestSignedDocumentSummary(
+  summaries: SignedDocumentSummary[],
+  documentType: SignedDocumentType
+) {
+  return summaries.find((summary) => summary.documentType === documentType) || null;
+}

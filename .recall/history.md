@@ -2904,3 +2904,96 @@ SELECT id, COALESCE(array_length(photos, 1), 0) AS count FROM activities WHERE i
 3. 刪舊活動紀錄**只有在你想省 Database Size 時才需要**,現在沒必要
 
 驗證:`tsc` 0 錯誤、lint 0 問題、131/131 測試通過、build 成功。這是第六項待部署的變更。
+
+**You:** 更新部署，優化讓egress不要達上限，另外file storage可以用來存活動記錄的照片或pdf嗎
+
+**Claude:** Egress 已回到 3.11/5 GB,資料庫應該可以連了。先確認並推 schema:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && timeout 30 npx prisma db execute --schema prisma/schema.prisma --stdin <<< "select 1;" > /tmp/dbc.log 2>&1; echo "EXIT=$?`
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && timeout 8 bash -c "cat < /dev/null > /dev/tcp/aws-1-ap-northeast-1.pooler.supabase.com/6543" 2>&1; echo "TCP=$?"; grep -o`
+
+**Claude:** TCP 通但 Postgres 協定仍無回應——專案還在限制狀態,需要你在 Supabase 後台手動 Restore。我先把能做的做完。先掃描其他 egress 熱點:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && echo "=== 其他 base64 大欄位的查詢 ===" && grep -rn "imageDataUrl: true\|imageDataUrl" src/app --include="*.tsx" --include="*.ts"`
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && echo "=== line-receipts 查詢範圍 ===" && sed -n '20,40p' src/app/admin/line-receipts/page.tsx; echo "=== 長者 notes/JSON 大欄位 ==`
+
+**Claude:** 再抓到一個大的:`admin/line-receipts` 一次撈 80 筆**且沒有 select**,連 3MB 的發票照片全撈 = 單次最多 **240MB**。查一下長者簽名文件存哪:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && grep -n "signedDocuments\|SIGNED_DOCUMENT" src/lib/elder-signed-documents.ts | head -6; echo "=== elder 欄位 ==="; grep -n`
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && grep -rn "signedDocuments" src/app/\[site\]/elders/actions.ts src/app/\[site\]/elders/\[id\]/page.tsx 2>/dev/null | head`
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && sed -n '128,140p' "src/app/[site]/elders/[id]/page.tsx"; echo "=== elders 列表的稽核查詢 ==="; sed -n '155,172p' src/app/\[site\`
+
+**Claude:** 簽名文件存在 `AuditLog.metadata`(JSON,含 base64)。先修 line-receipts 這個大洞:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && grep -n "@supabase/supabase-js\|supabase" package.json; echo "=== SUPABASE env ==="; grep -o "SUPABASE_[A-Z_]*" .env | so`
+
+**Claude:** Storage 用 REST API 即可,不必裝新套件。先修 line-receipts(80 筆 × 3MB 全撈):
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && python3 - << 'PY' import re p='src/app/admin/line-receipts/page.tsx' s=open(p).read() old=""" const drafts = await prisma`
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && python3 - << 'PY' p='src/app/admin/line-receipts/page.tsx' s=open(p).read() # add imports s=s.replace("import { BackLink`
+
+**Claude:** Now add the `Pagination` component at the end of the draft list:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && grep -n "drafts.length === 0\|drafts.map\|^ </div>\|^ );" src/app/admin/line-receipts/page.tsx | tail -8; echo "---tail--`
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && python3 - << 'PY' p='src/app/admin/line-receipts/page.tsx' s=open(p).read() old=""" })} </div> )} </div> ); }""" new="""`
+
+**Claude:** Now the real fix — **Supabase Storage**. Building the upload lib (REST API, 不需新套件):
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && cat > src/lib/supabase-storage.ts << 'EOF' // 以 Supabase Storage REST API 存放活動照片與 PDF。 // 不引入 @supabase/supabase-js：這裡只需要`
+
+**Claude:** Now allow both legacy base64 and new Storage URLs in photo validation:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && sed -n '28,55p' src/lib/activity-photos.ts`
+
+**Claude:** 驗證已同時接受 `data:` 與 http(s) URL,不必改。現在建立上傳的 server action:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && sed -n '300,335p' src/components/ActivityForm.tsx`
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && cat > src/lib/activity-photo-upload.ts << 'EOF' 'use server'; import { ACTIVITY_PHOTO_BUCKET, buildStorageObjectPath, isS`
+
+**Claude:** Now wire it into `ActivityForm` — upload to Storage, fall back to base64 if Storage isn't configured:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && python3 - << 'PY' p='src/components/ActivityForm.tsx' s=open(p).read() old=""" const nextEntries: string[] = []; for (con`
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && npm run lint 2>&1 | tail -4; npm test 2>&1 | grep -E "^ℹ (tests|pass|fail)"; npm run build 2>&1 | grep -E "Compiled succe`
+
+**Claude:** 加上 Storage 工具函式的測試:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && cat > src/lib/supabase-storage.test.ts << 'EOF' import assert from 'node:assert/strict'; import { describe, it } from 'no`
+
+**Claude:** Now a migration script to move existing base64 photos out of the database (this shrinks DB size too):
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && cat > scripts/migrate-activity-photos.ts << 'EOF' /** * 把既有活動照片從資料庫的 base64 欄位搬到 Supabase Storage，欄位只留下 URL。 * 目的：降低 Data`
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && python3 - << 'PY' import json p='package.json' d=json.load(open(p)) d['scripts']['migrate:activity-photos']='tsx scripts/`
+
+**Claude:** Now writing the setup guide, then attempting deployment:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄" && cat > "Supabase 用量與照片儲存.md" << 'EOF' # Supabase 用量控制與照片儲存 > 更新日期:2026-07-30 ## 為什麼 Egress 會爆掉 免費方案的 **Egress(資料傳出量)5GB/月**,曾一`
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && timeout 25 npx prisma db execute --schema prisma/schema.prisma --stdin <<< "select 1;" > /tmp/dbf.log 2>&1; echo "EXIT=$?`
+
+**Claude:** 仍無法連線,無法推 schema。我先把所有工作 commit 保存(這批變更很大,不該只留在工作區):
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄" && git add -A && git commit -q -m "perf: cut Supabase egress; move activity photos to Storage Egress hotspots (base64 photos sto`
+
+**Claude:** 已 commit(`93bdbd9`),工作區乾淨。
+
+## 部署狀態:仍卡住
+
+資料庫還是連不上(TCP 通、Postgres 協定無回應)。**這次不能只部署 egress 修正**——因為同一份程式碼裡的快速登記頁會查詢 `meal_vendors` 這張還沒建立的表,部署上去全站最常用的頁面會直接 500。需要你先在 Supabase 後台把專案 **Restore/解除限制**。
+
+## 回答你的問題:File Storage 可以存照片/PDF 嗎
+
+**可以,而且這正是問題的正解。** 你的 File Storage **1GB 完全沒用到**,Cached Egress 5GB 也是 0。
+
+關鍵差異在**快取**:
+
+| | base64 存資料庫(現況) | Supabase Storage |
+|---|---|---|
+| 快取 | ❌ 每次頁面渲染都重傳一次 | ✅ 瀏覽器 + CDN 快取,只傳一次 |
+| 佔用 | Database Size(308/500MB,已 62%) | File Storage(0/1GB) |
+| 體積 | base64 比原檔**膨脹 33%** | 原始大小 |
+
+**同一張照片被看 100 次:存資料庫要傳 100 次,存 Storage 只傳 1 次。** 這就是 5.3GB 的來源。
+
+已實作完成(用 REST API,**沒有新增任何套件**):壓縮後直接上傳 Storage、資料庫只存 URL、舊 base64 照片照常顯示、Storage 未設定時自動退回原流程不會壞掉。
+
+**啟用只需在後台做一件事**:Storage → New bucket → 命名 `activity-photos` → **勾選 Public** → 完成。環境變數都已存在。
+
+## 這輪的 egress 優化
+
+除了先前的活動列表(單次最多 68MB → 幾百 bytes),這次又抓到:
+
+- **LINE 發票草稿**:一次撈 80 筆、每筆含最大 3MB 照片 = **單次最多 240MB** → 改為每頁 20 筆分頁
+- **照片壓縮**:改用 WebP、1024px、q0.62,單張上限 850KB → 400KB,新照片約為原本 **1/4**
+
+另外提供 [搬移腳本](新活動/scripts/migrate-activity-photos.ts)(`npm run migrate:activity-photos -- --dry-run`),可把既有照片搬離資料庫,**同時降低 Database Size**——你的 DB 已用到 62%,這個也快要成為問題了。
+
+完整說明寫在 [Supabase 用量與照片儲存.md](Supabase 用量與照片儲存.md)。
+
+驗證:`tsc` 0 錯誤、lint 0 問題、**140/140 測試通過**、build 成功。
+
+**下一步**:後台 Restore 專案 + 建立 bucket,跟我說一聲我就推 schema、部署、再跑照片搬移。

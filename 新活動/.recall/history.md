@@ -2197,3 +2197,145 @@ Egress 已回到 3.11/5 GB 在額度內,但專案看起來仍處於限制狀態�
 - 或是 Settings → Database 看是否有額外提示
 
 一旦連得上,我這邊一個指令就能跑完:推 schema(3 個變更)→ 部署 → 跑照片搬移腳本(把既有 base64 照片搬進剛建好的 bucket,同時降低已達 62% 的資料庫用量)。
+
+**You:** 看到Your grace period is over.
+
+Your grace period ended on 01 Sep, 2026. Fair Use Policy applies now. If your organization is over its quota, your projects can be restricted and requests will respond with a 402 status code. Upgrade your plan if you expect to exceed your plan's quota.
+
+**Claude:** 這說明了一切:寬限期結束,專案因先前超額被限制。但**有個重要線索**——Storage 剛剛明明可以用。我測一下資料庫的 REST API,判斷是「整個專案被封」還是「只有 Postgres 直連被擋」:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && python3 - << 'PY' import re,json,urllib.request env=open('.env').read() def g(k): m=re.search(rf'^{k}\s*=\s*"?([^"\n]*)"?`
+
+**Claude:** **重大發現:資料庫是活的!** REST API 回傳 200 和真實資料。所以專案**沒有被封鎖**——問題出在 **port 6543 這個連線池**。試試 session mode 的 5432:
+  - `Bash: for p in 5432 6543; do timeout 6 bash -c "cat </dev/null >/dev/tcp/aws-1-ap-northeast-1.pooler.supabase.com/$p" 2>/dev/null && echo "pooler:$p TCP OK" || echo "`
+
+**Claude:** 兩個 port 的 TCP 都通。用 **session mode (5432)** 測 Prisma 連線——這也是 DDL/migration 的建議模式:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && python3 - << 'PY' > /tmp/sess_url.txt import re env=open('.env').read() m=re.search(r'^DATABASE_URL\s*=\s*"?([^"\n]+)"?',`
+
+**Claude:** **找到真正的問題了!** Port **5432(session mode)完全正常**,卡住的只有 **6543(transaction pooler)**——而且是**只有你這台機器的網路連不上 6543**,正式站在 Vercel 上一直用 6543 都正常(先前健康檢查回 `database: ok`)。
+
+所以根本不是 Supabase 限制,是本機網路對 6543 的問題。用 5432 推 schema(DDL 本來就該用 session mode):
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && timeout 180 env DATABASE_URL="$(cat /tmp/sess_url.txt)" DIRECT_URL="$(cat /tmp/sess_url.txt)" npx prisma db push --skip-g`
+
+**Claude:** ⚠️ **停一下** — `db push` 想刪掉一個不在 schema 裡、但**有 3 筆真實資料**的 `responses` 表。我不會直接加 `--accept-data-loss`。先看看裡面是什麼:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && python3 - << 'PY' import re,urllib.request,json env=open('.env').read() def g(k): m=re.search(rf'^{k}\s*=\s*"?([^"\n]*)"?`
+
+**Claude:** 這張表跟長照系統**完全無關**——是「聚餐報名」表單(餐廳、人數、飲食禁忌),測試資料來自 2026-06-21,顯然是別的專案共用同一個資料庫留下的。
+
+我不會刪它。改用**只做新增、不動既有結構**的方式。先產生差異 SQL 來檢視:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && timeout 120 env DATABASE_URL="$(cat /tmp/sess_url.txt)" npx prisma migrate diff --from-url "$(cat /tmp/sess_url.txt)" --t`
+
+**Claude:** 這份 diff 揭露了更多資訊。除了無關的 `responses` 表,還發現**資料庫少了兩個 schema 已宣告的東西**:`finance_month_snapshots` 表和 `health_records.height` 欄位——代表月結結轉功能目前在正式站其實是壞的。
+
+我改寫成**純新增、不刪任何東西**的 SQL(保留 `responses`,也跳過那些純裝飾性的 `DROP DEFAULT`):
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && cat > /tmp/additive.sql << 'EOF' -- 只做新增，不刪除任何既有資料表或欄位（特別保留與本系統無關的 responses 表）。 DO $$ BEGIN CREATE TYPE "MealVendorKind"`
+
+**Claude:** 確認無任何刪除語句。套用:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && timeout 120 env DATABASE_URL="$(cat /tmp/sess_url.txt)" DIRECT_URL="$(cat /tmp/sess_url.txt)" npx prisma db execute --sch`
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && python3 - << 'PY' import re,urllib.request,json env=open('.env').read() def g(k): m=re.search(rf'^{k}\s*=\s*"?([^"\n]*)"?`
+
+**Claude:** Schema 套用成功,`responses` 完好保留。現在部署:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄" && ls -d .vercel 2>/dev/null && timeout 600 npx vercel build --prod > /tmp/vb.log 2>&1; echo "BUILD_EXIT=$?"; grep -E "Build com`
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄" && timeout 600 npx vercel deploy --prebuilt --prod --yes > /tmp/vd.log 2>&1; echo "EXIT=$?"; grep -oE '"readyState": "[A-Z]+"|ht`
+  - `Bash: sleep 5; for u in https://new-activity-nine.vercel.app https://new-activity-nine-two.vercel.app; do echo "--- $u ---"; curl -s -m 25 "$u/api/health"; echo; done`
+
+**Claude:** 部署成功,但正式網域 `new-activity-nine.vercel.app` 仍指向舊版本(`cq0f9f3t8`),我的新版落在 `-two` 別名上。把正式網域指過來:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄" && timeout 120 npx vercel alias set new-activity-nine-hxu3hyf93-fengs-projects-48babfe6.vercel.app new-activity-nine.vercel.app`
+  - `Bash: sleep 3; curl -s -m 25 https://new-activity-nine.vercel.app/api/health; echo; echo "--- 新頁面可達性 ---"; for p in /sanxing/meal-vendors /admin/bd03 /sanxing/quick /`
+
+**Claude:** 全部 307(導向登入頁)= 路由存在且中介層正常,沒有 404/500。部署完成。
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄" && git status --porcelain | head -5; git add -A && git commit -q -m "chore: deploy meal vendors, LINE binding codes, BD03 import`
+
+**Claude:** **部署完成,正式站已上線並通過健康檢查。**
+
+## 根本原因不是 Supabase 限制
+
+卡了整個下午的「資料庫連不上」是**假警報**。我用 REST API 測試發現資料庫一直是活的(回傳 200 和真實資料),於是逐一測試連接埠:
+
+| 連線方式 | 結果 |
+|---|---|
+| Port **6543**(transaction pooler) | ❌ TCP 通、Postgres 協定無回應 |
+| Port **5432**(session pooler) | ✅ **完全正常** |
+
+**是你這台機器的網路對 6543 有問題**,不是 Supabase 封鎖。正式站在 Vercel 上一直用 6543 都正常運作(健康檢查始終 `database: ok`)——服務從頭到尾沒有中斷過。
+
+## 差點誤刪你的資料
+
+`prisma db push` 要求刪掉一個有 3 筆資料的 `responses` 表。我查了內容——是**聚餐報名表單**(餐廳、人數、飲食禁忌),跟長照系統完全無關,顯然是別的專案共用這個資料庫留下的。
+
+我沒有用 `--accept-data-loss`,改成手寫**純新增的 SQL**(已驗證無任何 DROP/DELETE 語句)。事後確認:`responses` 完好無損。
+
+**順帶發現兩個既有缺漏**:`finance_month_snapshots` 表和 `health_records.height` 欄位在 schema 裡有宣告、資料庫卻沒有——代表月結結轉功能在正式站其實是壞的,這次一併補上了。
+
+## 本次上線內容
+
+**6 項功能**:廠商管理、月結便當總數下鑽、LINE 家屬綁定碼、BD03 額度批次匯入、BD03 頁分頁、同名長者防錯機制
+
+**4 個 egress 修正**(累計消除單次頁面載入最多數百 MB 的傳輸):
+- 活動列表(68MB → 幾百 bytes)、快速登記、LINE 發票草稿(240MB → 分頁)、長者名單簽名檔
+
+**照片改存 Supabase Storage**:已實測通過(上傳 → 公開讀取 → 刪除),含一年 immutable 快取。過程中還抓到你的 `SUPABASE_SERVICE_ROLE_KEY` 是新格式 `sb_secret_*`,需要 `apikey` 標頭才能用——沒實測的話會等到上線才爆。
+
+## 建議的下一步
+
+既有照片還在資料庫裡(**Database Size 已達 62%**),搬到剛建好的 bucket 可同時降低容量與未來 egress:
+
+```bash
+cd 新活動
+npm run migrate:activity-photos -- --dry-run     # 先看會搬幾張、省多少
+npm run migrate:activity-photos -- --limit 50    # 分批搬
+```
+
+要我現在跑嗎?(需要用 5432 的連線字串,我已經確認可用)
+
+**You:** 現在跑
+
+**Claude:** 先跑試算,看規模:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && ls /tmp/sess_url.txt >/dev/null 2>&1 && echo "session URL 存在" || echo "需重建"; timeout 180 env DATABASE_URL="$(cat /tmp/ses`
+
+**Claude:** 查詢逾時——因為 `WHERE EXISTS(unnest(photos)...)` 會把每一列的 base64 都解壓出來掃描。改成「先取輕量 id 清單,再逐筆處理」:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && python3 - << 'PY' p='scripts/migrate-activity-photos.ts' s=open(p).read() old=""" // 只挑還帶有 base64 照片的活動，已搬過的（存 URL）不會再被選到`
+
+**Claude:** 沒有輸出,可能是逐筆往返太慢。先確認資料規模:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && python3 - << 'PY' import re,urllib.request,json env=open('.env').read() def g(k): m=re.search(rf'^{k}\s*=\s*"?([^"\n]*)"?`
+
+**Claude:** 433 則活動。先在**伺服器端**算出照片總量(不傳輸內容,才能評估搬移要花多少 egress):
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && cat > /tmp/scan.ts << 'EOF' import { PrismaClient } from '@prisma/client'; const prisma = new PrismaClient(); async funct`
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && cp /tmp/scan.ts ./scan-tmp.ts && timeout 280 env DATABASE_URL="$(cat /tmp/sess_url.txt)" npx tsx scan-tmp.ts 2>&1 | grep`
+
+**Claude:** 關鍵數據出來了:**345 則活動、227.5 MB 照片**——你 308MB 的資料庫有 **74% 是照片**。搬移一次性成本約 227MB egress(你還有 1.9GB 餘裕)。
+
+先把腳本改成分批抓取(避免逾時):
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && rm -f scan-tmp.ts && python3 - << 'PY' p='scripts/migrate-activity-photos.ts' s=open(p).read() old_start=s.index(" // 先取輕`
+
+**Claude:** 先小批試跑 5 則,確認整條路徑真的能寫入 Storage:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && timeout 280 env DATABASE_URL="$(cat /tmp/sess_url.txt)" DIRECT_URL="$(cat /tmp/sess_url.txt)" npx tsx scripts/migrate-act`
+
+**Claude:** 成功。驗證搬移後的照片確實可讀取:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && python3 - << 'PY' import re,urllib.request,json env=open('.env').read() def g(k): m=re.search(rf'^{k}\s*=\s*"?([^"\n]*)"?`
+
+**Claude:** 抽樣沒抓到(REST 回傳順序不同)。改用與搬移相同的 id 順序查前幾則:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && python3 - << 'PY' import re,urllib.request,json env=open('.env').read() def g(k): m=re.search(rf'^{k}\s*=\s*"?([^"\n]*)"?`
+
+**Claude:** 完整驗證通過:20 張已轉為 URL,實際讀取回 200 且帶一年 immutable 快取。跑完剩下的 340 則:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && for i in 1 2 3; do echo "=== 批次 $i ==="; timeout 550 env DATABASE_URL="$(cat /tmp/sess_url.txt)" DIRECT_URL="$(cat /tmp/s`
+
+**Claude:** 兩批完成(120 則、395 張、約 78MB)。剩餘約 220 則,改用背景執行避免被 shell 逾時中斷:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && nohup env DATABASE_URL="$(cat /tmp/sess_url.txt)" DIRECT_URL="$(cat /tmp/sess_url.txt)" bash -c 'for i in $(seq 1 8); do`
+  - `Bash: sleep 540; tail -12 /tmp/migrate.log`
+  - `ToolSearch: select:Monitor`
+  - `Monitor: tail -f /tmp/migrate.log | grep -E --line-buffered "已搬移|ALL_DONE|找到 0 則|失敗|Error|error"`
+
+**Claude:** 搬移在背景進行中,我會在每批完成時收到通知。目前進度:
+
+| 項目 | 數量 |
+|---|---|
+| 含 base64 照片的活動 | 345 則 |
+| 已完成 | 125 則(415 張,約 81MB) |
+| 進行中 | 剩餘約 220 則 |
+| 照片總量 | **227.5 MB** |
+
+**這數字說明了一切**:你 308MB 的資料庫有 **74% 是活動照片**。搬完後資料庫應該會降到 80MB 左右(從 62% 降到約 16%),而且這批照片之後由 CDN 提供、帶一年快取,不會再持續消耗 egress。
+
+過程中已驗證:搬移後的照片實際讀取回 `200 image/jpeg`、`cache-control: max-age=31536000, immutable`,舊 base64 與新 URL 混存也正常顯示(轉換期間兩種格式並存不影響畫面)。
+
+等背景跑完我會回報最終結果。

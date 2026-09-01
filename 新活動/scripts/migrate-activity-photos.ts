@@ -32,13 +32,25 @@ async function main() {
     throw new Error('尚未設定 SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY。');
   }
 
-  // 只挑還帶有 base64 照片的活動，已搬過的（存 URL）不會再被選到。
-  const targets = await prisma.$queryRaw<{ id: string; photos: string[] }[]>`
-    SELECT id, photos FROM activities
-    WHERE EXISTS (SELECT 1 FROM unnest(photos) p WHERE p LIKE 'data:%')
-    ORDER BY date DESC
-    LIMIT ${limit}
-  `;
+  // 以 id 做 keyset 分批：一次只解壓少量列，避免大表掃描觸發 statement timeout，
+  // 也讓每批的傳輸量維持在可控範圍。
+  const BATCH = 8;
+  const targets: { id: string; photos: string[] }[] = [];
+  let cursor = '00000000-0000-0000-0000-000000000000';
+  while (targets.length < limit) {
+    const rows = await prisma.$queryRaw<{ id: string; photos: string[] }[]>`
+      SELECT id, photos FROM activities
+      WHERE id > ${cursor}::uuid
+      ORDER BY id
+      LIMIT ${BATCH}
+    `;
+    if (rows.length === 0) break;
+    cursor = rows[rows.length - 1].id;
+    for (const row of rows) {
+      if (targets.length >= limit) break;
+      if (row.photos?.some((photo) => photo.startsWith('data:'))) targets.push(row);
+    }
+  }
 
   console.log(`找到 ${targets.length} 則活動仍使用內嵌照片${dryRun ? '（試跑，不會寫入）' : ''}`);
   let movedPhotos = 0;

@@ -151,7 +151,12 @@ export default async function EldersPage({
                 'photoCount',   jsonb_array_length(COALESCE(elem->'photos', '[]'::jsonb))
               ))
               FROM jsonb_array_elements(
-                CASE WHEN jsonb_typeof(metadata) = 'array' THEN metadata ELSE '[]'::jsonb END
+                -- 單筆上傳存成物件、舊資料可能是陣列，兩種都要能解析。
+                CASE jsonb_typeof(metadata)
+                  WHEN 'array' THEN metadata
+                  WHEN 'object' THEN jsonb_build_array(metadata)
+                  ELSE '[]'::jsonb
+                END
               ) elem
             ) AS summary
           FROM audit_logs

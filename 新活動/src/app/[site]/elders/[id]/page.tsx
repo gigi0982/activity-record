@@ -12,6 +12,7 @@ import { normalizeSignedDocumentRecords } from '@/lib/elder-signed-documents';
 import { requireUser } from '@/lib/session';
 import { getCareVisitReminder, normalizeCareVisitRecords } from '@/lib/elder-care';
 import { buildCsmsQueryUrl, rocYearMonthToLabel, rocYearMonthToRocLabel } from '@/lib/bd03-allocation';
+import { resolvePhotoForDisplay } from '@/lib/supabase-storage';
 import { InterestFields } from '../InterestFields';
 import { ElderFormSection, ElderFormTabs } from '../ElderFormSections';
 import { SignedDocumentsField } from '../SignedDocumentsField';
@@ -131,8 +132,14 @@ export default async function EditElderPage({
     createdAt: elder.createdAt,
     careVisitRecords,
   });
-  const signedDocumentRecords = normalizeSignedDocumentRecords(
-    signedDocumentUploadLogs.map((log) => log.metadata)
+  const signedDocumentRecords = await Promise.all(
+    normalizeSignedDocumentRecords(signedDocumentUploadLogs.map((log) => log.metadata)).map(
+      async (record) => ({
+        ...record,
+        // 私有 bucket 的簽名文件在這裡換成短效簽名連結才能顯示。
+        photos: await Promise.all(record.photos.map((photo) => resolvePhotoForDisplay(photo))),
+      })
+    )
   );
   const closureReason = splitClosureReason(elder.closureReason);
 

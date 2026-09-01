@@ -105,3 +105,50 @@ export function extractStorageObjectPath(publicUrl: string, bucket: string) {
   const index = publicUrl.indexOf(marker);
   return index === -1 ? null : publicUrl.slice(index + marker.length);
 }
+
+// 簽名文件含個人簽名與個資，放私有 bucket，讀取時才產生有效期限的簽名連結，
+// 避免像公開 bucket 那樣「拿到網址就能永久看」。
+export const ELDER_DOCUMENT_BUCKET = 'elder-documents';
+
+/** 資料庫中以此前綴保存私有物件路徑，與 data URL / 公開網址區分。 */
+export const STORAGE_PATH_PREFIX = 'storage://';
+
+export function toStorageRef(bucket: string, objectPath: string) {
+  return `${STORAGE_PATH_PREFIX}${bucket}/${objectPath}`;
+}
+
+export function parseStorageRef(value: string) {
+  if (!value.startsWith(STORAGE_PATH_PREFIX)) return null;
+  const rest = value.slice(STORAGE_PATH_PREFIX.length);
+  const slash = rest.indexOf('/');
+  if (slash <= 0) return null;
+  return { bucket: rest.slice(0, slash), objectPath: rest.slice(slash + 1) };
+}
+
+/** 產生有效期限內可讀的簽名連結；失敗時回傳 null，由呼叫端決定如何呈現。 */
+export async function createSignedUrl(bucket: string, objectPath: string, expiresInSeconds = 600) {
+  try {
+    const { url, serviceKey } = getStorageConfig();
+    const response = await fetch(`${url}/storage/v1/object/sign/${bucket}/${objectPath}`, {
+      method: 'POST',
+      headers: {
+        apikey: serviceKey,
+        Authorization: `Bearer ${serviceKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ expiresIn: expiresInSeconds }),
+    });
+    if (!response.ok) return null;
+    const data = (await response.json()) as { signedURL?: string };
+    return data.signedURL ? `${url}/storage/v1${data.signedURL}` : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 把紀錄中的儲存參照換成可顯示的連結；data URL 與一般網址原樣保留。 */
+export async function resolvePhotoForDisplay(value: string) {
+  const ref = parseStorageRef(value);
+  if (!ref) return value;
+  return (await createSignedUrl(ref.bucket, ref.objectPath)) ?? '';
+}

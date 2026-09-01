@@ -5,6 +5,14 @@ import { revalidatePath } from 'next/cache';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { requireUser } from '@/lib/session';
+import {
+  ELDER_DOCUMENT_BUCKET,
+  buildStorageObjectPath,
+  isSupabaseStorageConfigured,
+  parseDataUrl,
+  toStorageRef,
+  uploadToSupabaseStorage,
+} from '@/lib/supabase-storage';
 import { canAccessSite } from '@/lib/auth';
 import { parseWelfareStatus } from '@/lib/transport-billing';
 import { buildClosureReason } from '@/lib/elder-closure';
@@ -114,20 +122,41 @@ function parseSignedDocumentType(value: FormDataEntryValue | null) {
   return documentType;
 }
 
-function parseSignedDocumentPhotos(formData: FormData) {
+async function parseSignedDocumentPhotos(formData: FormData) {
   const photos = getFormValueList(formData, 'signedDocumentPhoto').filter(Boolean);
   if (photos.length === 0) throw new Error('請至少上傳 1 張簽名文件照片');
   if (photos.length > 2) throw new Error('簽名文件最多上傳 2 張照片');
 
-  return photos.map((photo, index) => {
+  const stored: string[] = [];
+  for (const [index, photo] of photos.entries()) {
     if (!/^data:image\/(jpeg|jpg|png|webp);base64,/i.test(photo)) {
       throw new Error(`第 ${index + 1} 張簽名文件格式錯誤`);
     }
     if (photo.length > 1_500_000) {
       throw new Error(`第 ${index + 1} 張簽名文件過大，請重新拍照或裁切後再上傳`);
     }
-    return photo;
-  });
+
+    // 簽名文件屬敏感個資，存進私有 bucket，資料庫只保留參照。
+    // Storage 未設定時沿用原本的內嵌方式，功能不會中斷。
+    const parsed = isSupabaseStorageConfigured() ? parseDataUrl(photo) : null;
+    if (!parsed) {
+      stored.push(photo);
+      continue;
+    }
+    try {
+      const objectPath = buildStorageObjectPath('signed-documents', parsed.contentType);
+      await uploadToSupabaseStorage({
+        bucket: ELDER_DOCUMENT_BUCKET,
+        objectPath,
+        bytes: parsed.bytes,
+        contentType: parsed.contentType,
+      });
+      stored.push(toStorageRef(ELDER_DOCUMENT_BUCKET, objectPath));
+    } catch {
+      stored.push(photo);
+    }
+  }
+  return stored;
 }
 
 function parseNpiqAssessments(formData: FormData) {
@@ -704,7 +733,7 @@ export async function uploadElderSignedDocument(siteId: string, elderId: string,
   const documentType = parseSignedDocumentType(formData.get('signedDocumentType'));
   const signedAt = parseOptionalDate(formData, 'signedDocumentSignedAt', '簽署日期');
   if (!signedAt) throw new Error('請填寫簽署日期');
-  const photos = parseSignedDocumentPhotos(formData);
+  const photos = await parseSignedDocumentPhotos(formData);
   const note = String(formData.get('signedDocumentNote') || '').trim();
   if (note.length > 300) throw new Error('備註不可超過 300 字');
 

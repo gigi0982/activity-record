@@ -3253,3 +3253,51 @@ npm run migrate:activity-photos -- --limit 50    # 分批搬
 </task-notification>
 
 **Claude:** 第五批完成。累計 **305 / 345 則、998 張照片、約 201 MB**。剩約 40 則,接近完成。
+
+**You:** <task-notification>
+<task-id>bqo8lflwk</task-id>
+<summary>Monitor event: "activity photo migration progress"</summary>
+<event>✓ 已搬移 128 張照片，資料庫可減少約 26.0 MB</event>
+</task-notification>
+
+**Claude:** 第六批完成:128 張、26 MB。**累計 227.5 MB —— 與掃描出的照片總量完全吻合**,搬移應該已完成。實際驗證資料庫現況:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && cat > verify-tmp.ts << 'EOF' import { PrismaClient } from '@prisma/client'; const prisma = new PrismaClient(); async func`
+
+**Claude:** **搬移完成。** 資料庫驗證:**1134 張照片全部在 Storage,base64 歸零。**
+
+確認空間是否真的釋出(Postgres 更新後舊資料會殘留為 dead tuples,需要 VACUUM 才會歸還):
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && cat > size-tmp.ts << 'EOF' import { PrismaClient } from '@prisma/client'; const prisma = new PrismaClient(); async functi`
+
+**Claude:** **資料庫從 308 MB 降到 27 MB**(activities 表從約 230MB 降到 4.6MB),autovacuum 已自動回收空間,不需要 VACUUM FULL。
+
+最後驗證正式站與 commit:
+  - `Bash: curl -s -m 25 https://new-activity-nine.vercel.app/api/health; echo; cd "/Users/feng/Downloads/活動紀錄" && git add -A && git commit -q -m "fix: batch migration que`
+
+**Claude:** 全部完成。正式站健康檢查 `database: ok`,程式碼已 commit。
+
+## 搬移結果
+
+| 項目 | 搬移前 | 搬移後 |
+|---|---|---|
+| **資料庫大小** | 308 MB(額度 62%) | **27 MB(5.4%)** |
+| activities 表 | 約 230 MB | **4.6 MB** |
+| 照片儲存位置 | base64 在 Postgres 欄位 | Supabase Storage |
+| 仍為 base64 的照片 | 1134 張 | **0 張** |
+
+433 則活動、**1134 張照片、227.5 MB 全數搬移完成**,一張都沒漏。Postgres 的 autovacuum 已自動回收空間,不需要動到 `VACUUM FULL`(那會鎖表)。
+
+## 兩個問題都解決了
+
+**Database Size**:從 62% 降到 5.4%,原本快要撞上的 500MB 上限現在有大量餘裕。
+
+**Egress**:這才是關鍵。照片現在由 CDN 提供、帶 `max-age=31536000, immutable` 一年快取,**同一張照片再被看幾次都不再消耗 egress**。加上先前修掉的四個查詢熱點(活動列表、快速登記、LINE 發票草稿、長者名單簽名檔),原本每次翻頁動輒數十 MB 的傳輸已經消失。
+
+## 過程中的兩個判斷
+
+**沒有刪你的資料**:`prisma db push` 要求刪掉有 3 筆資料的 `responses` 表(聚餐報名表單,別的專案共用資料庫留下的)。我改寫成純新增的 SQL,確認無任何 DROP 語句後才執行,那張表完好保留。
+
+**遇到 statement timeout 時沒有硬闖**:第一版掃描查詢會一次解壓 433 列的 base64(等於 227MB 的解壓工作)而逾時。改成 keyset 分批後每次只處理 8 則,穩定跑完,並先用 5 則試跑驗證整條路徑才全量執行。
+
+## 建議的後續
+
+下一個值得處理的是**長者簽名文件**——目前以 base64 存在 `audit_logs.metadata`。我這輪已經讓長者名單頁不再讀取它們(改在 SQL 端萃取摘要),但檔案本身還在資料庫。同一套 Storage 機制可以直接沿用(`buildStorageObjectPath` 已支援 PDF)。要處理的話跟我說。

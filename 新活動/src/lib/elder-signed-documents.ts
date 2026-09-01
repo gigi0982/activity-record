@@ -96,7 +96,10 @@ function isPhotoValue(value: unknown): value is string {
   return (
     typeof value === 'string' &&
     Boolean(value) &&
-    (/^data:image\/(jpeg|jpg|png|webp);base64,/i.test(value) || /^https?:\/\//i.test(value))
+    (/^data:image\/(jpeg|jpg|png|webp);base64,/i.test(value) ||
+      /^https?:\/\//i.test(value) ||
+      // 私有 Storage 參照（storage://bucket/path），顯示前才換成有效期限的簽名連結。
+      value.startsWith('storage://'))
   );
 }
 

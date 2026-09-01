@@ -116,8 +116,8 @@ describe('elder assessment frequency reminders', () => {
     assert.equal(grouped.length, 2);
     assert.equal(grouped[0].elderName, '吳素香');
     assert.deepEqual(
-      grouped[0].items.map((item) => item.assessmentLabel),
-      ['ADL', 'CDR', 'IADL']
+      grouped[0].items.map((item) => [item.assessmentLabel, item.nextDueDate]),
+      [['ADL', '2026-06-01'], ['CDR', '2026-06-01'], ['IADL', '2026-06-01']]
     );
     assert.equal(grouped[0].focusKind, 'adl');
     assert.equal(grouped[0].earliestDueDate, '2026-06-01');

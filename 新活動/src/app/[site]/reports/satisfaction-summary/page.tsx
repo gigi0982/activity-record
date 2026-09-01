@@ -1,6 +1,7 @@
 import Link from 'next/link';
-import { ArrowLeft, AlertTriangle, CheckCircle, TrendingUp, Users } from 'lucide-react';
+import { AlertTriangle, CheckCircle, TrendingUp, Users } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
+import { BackLink } from '@/components/BackLink';
 import { normalizeSatisfactionSurveyRecords } from '@/lib/elder-care';
 
 const TARGET_RATE = 0.85; // 85% 參與率目標
@@ -200,13 +201,7 @@ export default async function SatisfactionSummaryPage({
 
   return (
     <div className="max-w-4xl mx-auto p-4">
-      <Link
-        href={`/${siteId}/reports/quarterly`}
-        className="inline-flex items-center gap-1 text-gray-600 text-sm mb-4 hover:text-gray-800"
-      >
-        <ArrowLeft className="w-4 h-4" />
-        返回
-      </Link>
+      <BackLink href={`/${siteId}/reports/quarterly`} className="mb-4">返回</BackLink>
 
       <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
         <div>

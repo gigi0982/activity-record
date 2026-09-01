@@ -1,6 +1,6 @@
-import Link from 'next/link';
-import { ArrowLeft, Printer } from 'lucide-react';
+import { Printer } from 'lucide-react';
 import { notFound } from 'next/navigation';
+import { BackLink } from '@/components/BackLink';
 import { PrintButton } from '@/components/PrintButton';
 import { getSiteConfig } from '@/config/sites';
 import { canAccessSite } from '@/lib/auth';
@@ -115,13 +115,7 @@ export default async function ElderCareVisitPrintPage({
   return (
     <div className="safe-area-x mx-auto max-w-5xl py-4 sm:py-6 print:max-w-none print:bg-white print:p-0">
       <div className="print:hidden mb-4 flex flex-wrap items-center justify-between gap-3">
-        <Link
-          href={`/${siteId}/elders/assessment-scales`}
-          className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-gray-200 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
-        >
-          <ArrowLeft className="h-4 w-4" />
-          回據點評估
-        </Link>
+        <BackLink href={`/${siteId}/elders/assessment-scales`}>回據點評估</BackLink>
         <PrintButton
           label="列印 / 另存 PDF"
           audit={{

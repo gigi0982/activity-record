@@ -1,7 +1,8 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { ArrowLeft, FileSignature } from 'lucide-react';
+import { FileSignature } from 'lucide-react';
 import { ELDER_CLOSURE_REASON_OPTIONS, splitClosureReason } from '@/lib/elder-closure';
+import { BackLink } from '@/components/BackLink';
 import { prisma } from '@/lib/prisma';
 import { WELFARE_STATUS_OPTIONS } from '@/lib/transport-billing';
 import { SubmitButton } from '@/components/SubmitButton';
@@ -10,6 +11,7 @@ import { getCertificateReminder } from '@/lib/elder-support';
 import { normalizeSignedDocumentRecords } from '@/lib/elder-signed-documents';
 import { requireUser } from '@/lib/session';
 import { getCareVisitReminder, normalizeCareVisitRecords } from '@/lib/elder-care';
+import { buildCsmsQueryUrl, rocYearMonthToLabel, rocYearMonthToRocLabel } from '@/lib/bd03-allocation';
 import { InterestFields } from '../InterestFields';
 import { ElderFormSection, ElderFormTabs } from '../ElderFormSections';
 import { SignedDocumentsField } from '../SignedDocumentsField';
@@ -74,6 +76,10 @@ export default async function EditElderPage({
         lineBindings: {
           where: { isActive: true },
           orderBy: { createdAt: 'desc' },
+        },
+        bd03Allocations: {
+          orderBy: [{ yyymm: 'desc' }, { quotaType: 'asc' }],
+          take: 24,
         },
       },
     }),
@@ -173,13 +179,7 @@ export default async function EditElderPage({
   return (
     <div className="max-w-2xl mx-auto p-4">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-        <Link
-          href={`/${siteId}/elders`}
-          className="inline-flex items-center gap-1 text-sm text-gray-600 hover:text-gray-800"
-        >
-          <ArrowLeft className="w-4 h-4" />
-          返回列表
-        </Link>
+        <BackLink href={`/${siteId}/elders`}>返回列表</BackLink>
         <Link
           href={`/${siteId}/elders/${id}/service-application`}
           className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700"
@@ -439,6 +439,60 @@ export default async function EditElderPage({
                   type="number"
                   defaultValue={elder.bd03Quota === null ? '' : String(elder.bd03Quota)}
                 />
+              </div>
+
+              <div className="rounded-lg border border-indigo-100 bg-indigo-50/50 p-4">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="text-sm font-medium text-indigo-900">衛福部額度分配紀錄</h4>
+                  <div className="flex items-center gap-2">
+                    <a
+                      href={buildCsmsQueryUrl(elder.name)}
+                      target="_blank"
+                      rel="noreferrer noopener"
+                      className="text-xs font-medium text-indigo-700 underline"
+                    >
+                      到 LCMS 查詢
+                    </a>
+                    {currentUser.role === 'superAdmin' ? (
+                      <Link href="/admin/bd03" className="text-xs font-medium text-indigo-700 underline">
+                        批次匯入
+                      </Link>
+                    ) : null}
+                  </div>
+                </div>
+                {elder.bd03Allocations.length === 0 ? (
+                  <p className="text-xs text-indigo-700/80">
+                    尚未匯入分配紀錄。超級管理員可在「跨據點 BD03 額度」頁批次匯入每個分配年月的額度。
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[420px] text-left text-xs">
+                      <thead className="text-indigo-900/70">
+                        <tr>
+                          <th className="py-1 pr-3">分配年月</th>
+                          <th className="py-1 pr-3">額度類型</th>
+                          <th className="py-1 text-right">額度</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-indigo-100">
+                        {elder.bd03Allocations.map((allocation) => (
+                          <tr key={allocation.id}>
+                            <td className="py-1.5 pr-3 font-medium text-gray-800">
+                              {rocYearMonthToLabel(allocation.yyymm)}
+                              <span className="ml-1 text-indigo-700/60">
+                                ({rocYearMonthToRocLabel(allocation.yyymm)})
+                              </span>
+                            </td>
+                            <td className="py-1.5 pr-3 text-gray-600">{allocation.quotaType}</td>
+                            <td className="py-1.5 text-right font-medium text-gray-800">
+                              ${Number(allocation.price).toLocaleString()}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
               <fieldset className="border border-amber-200 rounded-lg p-4 space-y-3 bg-amber-50/50">
                 <legend className="text-sm font-medium text-amber-800 px-2">個別收費設定（選填）</legend>

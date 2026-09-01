@@ -5,6 +5,8 @@ import { type FormEvent, useActionState, useCallback, useEffect, useMemo, useRef
 import { CalendarDays, ImagePlus, RotateCcw, Save, Trash2 } from 'lucide-react';
 import { SubmitButton } from '@/components/SubmitButton';
 import { compressImageToDataUrl } from '@/lib/client-image';
+import { uploadActivityPhoto } from '@/lib/activity-photo-upload';
+import { MAX_ACTIVITY_PHOTOS, parseActivityPhotos } from '@/lib/activity-photos';
 import {
   type ActivityScheduleHint,
   findScheduleHintForActivity,
@@ -293,29 +295,48 @@ export function ActivityForm({
     setPhotos((current) => {
       const merged = [...current, ...nextEntries.filter(Boolean)];
       const deduped = Array.from(new Set(merged));
-      if (deduped.length > 4) {
-        setPhotoError('最多可放 4 張照片。');
+      if (deduped.length > MAX_ACTIVITY_PHOTOS) {
+        setPhotoError(`最多可放 ${MAX_ACTIVITY_PHOTOS} 張照片。`);
       } else {
         setPhotoError(null);
       }
-      return deduped.slice(0, 4);
+      return deduped.slice(0, MAX_ACTIVITY_PHOTOS);
     });
   }
 
   async function handlePhotoFiles(event: React.ChangeEvent<HTMLInputElement>) {
     const files = Array.from(event.target.files || []);
     if (files.length === 0) return;
+    const remaining = MAX_ACTIVITY_PHOTOS - photos.length;
+    if (files.length > remaining) {
+      setPhotoError(`目前還可加入 ${remaining} 張照片，請重新選擇。`);
+      event.target.value = '';
+      return;
+    }
 
     setIsProcessingPhotos(true);
     setPhotoError(null);
     try {
       const nextEntries: string[] = [];
+      let storageFallbackNotice = false;
       for (const file of files) {
-        nextEntries.push(await compressImageToDataUrl(file));
+        const dataUrl = await compressImageToDataUrl(file);
+        // 優先存到 Supabase Storage，資料庫只留 URL；Storage 未設定時仍沿用內嵌 base64。
+        const uploaded = await uploadActivityPhoto(dataUrl);
+        if (uploaded.ok) {
+          nextEntries.push(uploaded.url);
+          continue;
+        }
+        if (uploaded.error !== 'storage-not-configured') throw new Error(uploaded.error);
+        storageFallbackNotice = true;
+        nextEntries.push(dataUrl);
       }
       appendPhotos(nextEntries);
-    } catch {
-      setPhotoError('照片處理失敗，請換一張再試。');
+      if (storageFallbackNotice) {
+        setPhotoError('提醒：尚未設定照片儲存空間，照片暫時存在資料庫中。');
+      }
+    } catch (error) {
+      setPhotoError(error instanceof Error ? error.message : '照片處理失敗，請換一張再試。');
     } finally {
       setIsProcessingPhotos(false);
       event.target.value = '';
@@ -323,13 +344,21 @@ export function ActivityForm({
   }
 
   function addManualPhotoUrls() {
-    const entries = parsePhotoList(manualPhotoText);
-    if (entries.length === 0) {
-      setPhotoError('請先貼上照片網址。');
-      return;
+    try {
+      const entries = parseActivityPhotos(manualPhotoText);
+      if (entries.length === 0) {
+        setPhotoError('請先貼上照片網址。');
+        return;
+      }
+      if (entries.length > MAX_ACTIVITY_PHOTOS - photos.length) {
+        setPhotoError(`目前還可加入 ${MAX_ACTIVITY_PHOTOS - photos.length} 張照片。`);
+        return;
+      }
+      appendPhotos(entries);
+      setManualPhotoText('');
+    } catch (error) {
+      setPhotoError(error instanceof Error ? error.message : '照片網址格式錯誤。');
     }
-    appendPhotos(entries);
-    setManualPhotoText('');
   }
 
   function removePhoto(index: number) {
@@ -408,6 +437,30 @@ export function ActivityForm({
         </div>
       ) : null}
 
+      <nav
+        aria-label="活動表單段落"
+        className="sticky top-[62px] z-20 grid grid-cols-3 gap-1 rounded-xl border border-gray-200 bg-white/95 p-1.5 shadow-sm backdrop-blur"
+      >
+        {[
+          ['#activity-basic', '基本資訊'],
+          ['#activity-participants', '出席與評分'],
+          ['#activity-photos', '活動照片'],
+        ].map(([href, label]) => (
+          <a
+            key={href}
+            href={href}
+            className="inline-flex min-h-11 items-center justify-center rounded-lg px-2 py-2 text-center text-sm font-semibold text-gray-700 hover:bg-sky-50 hover:text-sky-700 focus-visible:ring-2 focus-visible:ring-sky-500/30"
+          >
+            {label}
+          </a>
+        ))}
+      </nav>
+
+      <div id="activity-basic" className="scroll-mt-28 border-b border-gray-100 pb-2">
+        <h2 className="text-lg font-bold text-gray-900">基本資訊</h2>
+        <p className="mt-1 text-sm text-gray-500">日期、主題、人員與活動內容。</p>
+      </div>
+
       {/* Schedule hints banner */}
       {hasSchedule && (
         <div className="rounded-xl border border-sky-200 bg-sky-50 px-4 py-3">
@@ -448,7 +501,7 @@ export function ActivityForm({
         </div>
       )}
 
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid gap-3 sm:grid-cols-2">
         <div>
           <label htmlFor="date" className="block text-sm font-medium text-gray-700 mb-1">
             日期 <span className="text-red-500">*</span>
@@ -551,7 +604,7 @@ export function ActivityForm({
         placeholder="認知訓練、人際互動、肢體活動"
       />
 
-      <div className="grid grid-cols-3 gap-3">
+      <div className="grid gap-3 sm:grid-cols-3">
         <div>
           <label htmlFor="leader" className="block text-sm font-medium text-gray-700 mb-1">帶領者</label>
           <input
@@ -586,7 +639,11 @@ export function ActivityForm({
 
       <Field label="所需材料" name="materials" defaultValue={getDraftValue(initialDraft, 'materials', defaultValues.materials)} />
 
-      <div>
+      <div id="activity-participants" className="scroll-mt-28">
+        <div className="mb-3 border-b border-gray-100 pb-2">
+          <h2 className="text-lg font-bold text-gray-900">出席與評分</h2>
+          <p className="mt-1 text-sm text-gray-500">勾選參與長者，再依需要填寫專注力、人際與注意力。</p>
+        </div>
         <div className="flex flex-wrap items-center gap-2 mb-1">
           <label className="text-sm font-medium text-gray-700">
             參與長者（{participants.length} 人）
@@ -660,26 +717,36 @@ export function ActivityForm({
 
       <TextArea label="活動紀錄 / 備註" name="notes" defaultValue={getDraftValue(initialDraft, 'notes', defaultValues.notes)} />
 
-      <div className="rounded-xl border border-sky-200 bg-sky-50/60 p-4">
-        <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-sky-800">
-          <ImagePlus className="h-4 w-4" />
-          活動照片（最多 4 張）
+      <div id="activity-photos" className="scroll-mt-28 rounded-xl border border-sky-200 bg-sky-50/60 p-4">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-sm font-semibold text-sky-800">
+          <span className="inline-flex items-center gap-2">
+            <ImagePlus className="h-4 w-4" />
+            活動照片（最多 {MAX_ACTIVITY_PHOTOS} 張）
+          </span>
+          <span className="rounded-full bg-white px-3 py-1 text-xs">已選 {photos.length} / {MAX_ACTIVITY_PHOTOS}</span>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-sky-600 px-4 py-2 text-sm font-medium text-white hover:bg-sky-700">
+          <label className={`inline-flex min-h-11 items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium text-white ${
+            isProcessingPhotos || photos.length >= MAX_ACTIVITY_PHOTOS
+              ? 'cursor-not-allowed bg-sky-300'
+              : 'cursor-pointer bg-sky-600 hover:bg-sky-700'
+          }`}>
             <ImagePlus className="h-4 w-4" />
             {isProcessingPhotos ? '處理照片中…' : '選擇照片'}
             <input
               type="file"
-              accept="image/*"
+              accept="image/jpeg,image/png,image/webp,image/heic,image/heif"
               multiple
               onChange={handlePhotoFiles}
               className="hidden"
-              disabled={isProcessingPhotos || photos.length >= 4}
+              disabled={isProcessingPhotos || photos.length >= MAX_ACTIVITY_PHOTOS}
             />
           </label>
-          <span className="text-xs text-sky-700">可直接從手機或平板選照片，系統會自動縮圖後儲存。</span>
+          <span className="text-xs text-sky-700">支援 JPG、PNG、WebP、HEIC；系統會自動壓縮後儲存。</span>
         </div>
+        <p aria-live="polite" className="mt-2 text-xs text-sky-700">
+          {isProcessingPhotos ? '正在逐張壓縮，完成前請勿送出表單。' : '單張原始照片上限 20MB，可一次選取剩餘張數。'}
+        </p>
 
         <div className="mt-4 rounded-lg border border-sky-100 bg-white p-3">
           <label className="block text-sm font-medium text-gray-700 mb-1">照片網址（選填）</label>
@@ -700,7 +767,7 @@ export function ActivityForm({
         </div>
 
         {photoError ? (
-          <div className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
+          <div role="alert" className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
             {photoError}
           </div>
         ) : null}
@@ -716,7 +783,7 @@ export function ActivityForm({
                   <button
                     type="button"
                     onClick={() => removePhoto(index)}
-                    className="rounded p-1 text-red-500 hover:bg-red-50"
+                    className="inline-flex min-h-11 min-w-11 items-center justify-center rounded p-1 text-red-500 hover:bg-red-50"
                     aria-label={`刪除第 ${index + 1} 張照片`}
                   >
                     <Trash2 className="h-4 w-4" />
@@ -734,6 +801,7 @@ export function ActivityForm({
 
         <SubmitButton
           pendingText="儲存中…"
+          disabled={isProcessingPhotos}
           className="w-full rounded-lg bg-sky-600 py-3 font-semibold text-white hover:bg-sky-700 focus-visible:ring-2 focus-visible:ring-sky-500/40 disabled:opacity-60"
         >
           {submitLabel}

@@ -25,6 +25,17 @@ function parseFloat2(v: FormDataEntryValue | null): number | null {
   return isNaN(n) ? null : n;
 }
 
+function parsePositiveDecimal(v: FormDataEntryValue | null, label: string): number | null {
+  if (!v) return null;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n <= 0 || n > 9999.9) {
+    throw new Error(`${label}必須是大於 0 的數字`);
+  }
+  const rounded = Math.round(n * 10) / 10;
+  if (rounded <= 0) throw new Error(`${label}必須是大於 0 的數字`);
+  return rounded;
+}
+
 function parseDateInput(dateText: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dateText)) throw new Error('日期格式錯誤');
   const [year, month, day] = dateText.split('-').map(Number);
@@ -45,6 +56,7 @@ function hasMeasurement(values: {
   pulse: number | null;
   temperature: number | null;
   weight: number | null;
+  height: number | null;
   notes: string | null;
 }) {
   return (
@@ -53,6 +65,7 @@ function hasMeasurement(values: {
     values.pulse !== null ||
     values.temperature !== null ||
     values.weight !== null ||
+    values.height !== null ||
     !!values.notes
   );
 }
@@ -65,13 +78,15 @@ export async function createHealthRecord(siteId: string, formData: FormData) {
   const dateText = String(formData.get('date') || '');
   const timeSlot = String(formData.get('time') || '') || null;
   if (!elderId || !dateText) throw new Error('長者與日期為必填');
+  if (timeSlot && !['上午', '下午'].includes(timeSlot)) throw new Error('時段格式錯誤');
   const date = parseDateInput(dateText);
 
   const systolic = parseInt2(formData.get('systolic'));
   const diastolic = parseInt2(formData.get('diastolic'));
   const pulse = parseInt2(formData.get('pulse'));
   const temperature = parseFloat2(formData.get('temperature'));
-  const weight = parseFloat2(formData.get('weight'));
+  const weight = parsePositiveDecimal(formData.get('weight'), '體重');
+  const height = parsePositiveDecimal(formData.get('height'), '身高');
   const bpStatus = getBPStatus(systolic, diastolic);
   const tempStatus = getTempStatus(temperature);
 
@@ -88,6 +103,7 @@ export async function createHealthRecord(siteId: string, formData: FormData) {
     pulse,
     temperature,
     weight,
+    height,
     bpStatus,
     tempStatus,
     notes: String(formData.get('notes') || '').trim() || null,
@@ -132,11 +148,15 @@ export async function createHealthRecord(siteId: string, formData: FormData) {
 
   revalidatePath(`/${siteId}/health`);
   const nextElderId = String(formData.get('nextElderId') || elderId);
-  redirect(
-    `/${siteId}/health?saved=1&date=${encodeURIComponent(dateText)}&slot=${encodeURIComponent(
-      timeSlot || ''
-    )}&elder=${encodeURIComponent(nextElderId)}`
-  );
+  const historyElderId = String(formData.get('historyElder') || '').trim();
+  const searchParams = new URLSearchParams({
+    saved: '1',
+    date: dateText,
+    slot: timeSlot || '',
+    elder: nextElderId,
+  });
+  if (historyElderId) searchParams.set('historyElder', historyElderId);
+  redirect(`/${siteId}/health?${searchParams}`);
 }
 
 export async function saveBatchHealthRecords(siteId: string, formData: FormData) {
@@ -160,7 +180,8 @@ export async function saveBatchHealthRecords(siteId: string, formData: FormData)
         diastolic: parseInt2(formData.get(`diastolic_${elder.id}`)),
         pulse: parseInt2(formData.get(`pulse_${elder.id}`)),
         temperature: parseFloat2(formData.get(`temperature_${elder.id}`)),
-        weight: parseFloat2(formData.get(`weight_${elder.id}`)),
+        weight: parsePositiveDecimal(formData.get(`weight_${elder.id}`), '體重'),
+        height: parsePositiveDecimal(formData.get(`height_${elder.id}`), '身高'),
         notes: String(formData.get(`notes_${elder.id}`) || '').trim() || null,
       };
       return {
@@ -200,6 +221,7 @@ export async function saveBatchHealthRecords(siteId: string, formData: FormData)
           pulse: row.pulse,
           temperature: row.temperature,
           weight: row.weight,
+          height: row.height,
           bpStatus: row.bpStatus,
           tempStatus: row.tempStatus,
           notes: row.notes,

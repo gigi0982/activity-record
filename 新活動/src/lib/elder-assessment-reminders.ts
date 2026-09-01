@@ -138,7 +138,7 @@ export type GroupedAssessmentFrequencyReminder = {
   earliestDueDate: string;
   statusLabel: string;
   focusKind: AssessmentFrequencyKind;
-  items: { assessmentKind: AssessmentFrequencyKind; assessmentLabel: string }[];
+  items: { assessmentKind: AssessmentFrequencyKind; assessmentLabel: string; nextDueDate: string }[];
 };
 
 // 同一位長者可能同時逾期多項評估,儀表板依長者收合成一張卡片,避免同一人洗版整欄。
@@ -153,6 +153,7 @@ export function groupAssessmentFrequencyReminders(
       existing.items.push({
         assessmentKind: reminder.assessmentKind,
         assessmentLabel: reminder.assessmentLabel,
+        nextDueDate: reminder.nextDueDate,
       });
       continue;
     }
@@ -162,7 +163,11 @@ export function groupAssessmentFrequencyReminders(
       earliestDueDate: reminder.nextDueDate,
       statusLabel: reminder.statusLabel,
       focusKind: reminder.assessmentKind,
-      items: [{ assessmentKind: reminder.assessmentKind, assessmentLabel: reminder.assessmentLabel }],
+      items: [{
+        assessmentKind: reminder.assessmentKind,
+        assessmentLabel: reminder.assessmentLabel,
+        nextDueDate: reminder.nextDueDate,
+      }],
     });
   }
   return [...groups.values()];

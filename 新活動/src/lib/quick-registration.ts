@@ -16,9 +16,11 @@ export type QuickMarkerKind =
   | 'caregiverDropoff';
 
 export type QuickSlotStatus = 'regular' | 'unpaid' | 'pending';
-export type QuickMealSource = '' | 'vendorA' | 'vendorB' | 'selfPurchase' | 'other';
+// '' | 'selfPurchase' | 'other' | 一個 MealVendor id(廠商管理新增的長餐/外餐廠商)
+// 'vendorA'/'vendorB' 仍為歷史資料相容值,新登記已改用廠商管理的 id。
+export type QuickMealSource = string;
 
-export type QuickMealSourceLabels = Record<Exclude<QuickMealSource, ''>, string>;
+export type QuickMealSourceLabels = Record<string, string>;
 
 export const QUICK_MEAL_SOURCE_LABELS: QuickMealSourceLabels = {
   vendorA: 'A便當',
@@ -60,7 +62,8 @@ export type QuickActivitySyncCandidate = {
   recorder?: string | null;
   materials?: string | null;
   notes?: string | null;
-  photos?: string[];
+  // 只需要知道有沒有照片；照片本身是 base64，不要為了判斷而整包撈出來。
+  photoCount?: number;
   purposes?: string[];
 };
 
@@ -120,7 +123,7 @@ export type QuickTransportTripSelection = {
 };
 
 const QUICK_PARTICIPANT_STATUS_PATTERN = /\[quickStatus:(regular|unpaid|pending)\]/g;
-const QUICK_MEAL_SOURCE_PATTERN = /\[mealSource:(vendorA|vendorB|selfPurchase|other)\]/g;
+const QUICK_MEAL_SOURCE_PATTERN = /\[mealSource:([^\]]+)\]/g;
 const QUICK_MARKER_PATTERN = /\s*\[(?:quick:[^\]]+|mealSource:[^\]]+|quickStatus:[^\]]+)\]/g;
 
 export function quickMarker(elderId: string, kind: QuickMarkerKind) {
@@ -132,19 +135,20 @@ export function formatQuickMealSourceMarker(source: QuickMealSource) {
 }
 
 export function parseQuickMealSource(description: string | null | undefined): QuickMealSource {
-  const match = description?.match(/\[mealSource:(vendorA|vendorB|selfPurchase|other)\]/);
-  return match ? (match[1] as QuickMealSource) : '';
+  const match = description?.match(/\[mealSource:([^\]]+)\]/);
+  return match ? match[1] : '';
 }
 
-export function formatQuickMealSourceText(source: QuickMealSource, siteId?: string) {
+// label 由呼叫端解析(可能是廠商管理的廠商名稱,或據點自購/其他等固定選項)。
+export function formatQuickMealSourceText(source: QuickMealSource, label: string) {
   if (!source) return '';
-  return `餐點來源：${getQuickMealSourceLabels(siteId)[source]}`;
+  return `餐點來源：${label}`;
 }
 
-export function withQuickMealSource(description: string, source: QuickMealSource, siteId?: string) {
+export function withQuickMealSource(description: string, source: QuickMealSource, label: string) {
   const cleaned = description.replace(QUICK_MEAL_SOURCE_PATTERN, '').trim();
   if (!source) return cleaned;
-  return `${cleaned} ${formatQuickMealSourceText(source, siteId)} ${formatQuickMealSourceMarker(source)}`;
+  return `${cleaned} ${formatQuickMealSourceText(source, label)} ${formatQuickMealSourceMarker(source)}`;
 }
 
 export function hasQuickMarker(
@@ -241,7 +245,7 @@ function isSafeQuickActivityDuplicate(activity: QuickActivitySyncCandidate) {
     !activity.recorder &&
     !activity.materials &&
     !activity.notes &&
-    (activity.photos?.length ?? 0) === 0 &&
+    (activity.photoCount ?? 0) === 0 &&
     (activity.purposes?.length ?? 0) === 0
   );
 }
@@ -398,26 +402,22 @@ function matchesLunchSourceLabel(text: string, labels: string[]) {
   return labels.some((label) => new RegExp(escapeRegex(label), 'i').test(text));
 }
 
+// mealSourceLabels 需包含目前所有可能的來源(廠商管理的廠商 id→名稱、以及固定的
+// selfPurchase/other),用來比對沒有標記(marker)的舊式手動輸入文字。
 export function inferLunchExpenseSource(
   description: string | null | undefined,
-  siteId?: string
+  mealSourceLabels: QuickMealSourceLabels = QUICK_MEAL_SOURCE_LABELS
 ): Exclude<QuickMealSource, ''> | null {
   const text = description ?? '';
   const markedSource = parseQuickMealSource(text);
   if (markedSource && markedSource !== 'selfPurchase') return markedSource;
-  const siteLabels = getQuickMealSourceLabels(siteId);
-  if (
-    /\bA\b|Ａ|廠商A|店家A|A便當|a便當/i.test(text) ||
-    matchesLunchSourceLabel(text, [QUICK_MEAL_SOURCE_LABELS.vendorA, siteLabels.vendorA])
-  ) {
-    return 'vendorA';
+
+  for (const [source, label] of Object.entries(mealSourceLabels)) {
+    if (source === 'selfPurchase' || source === 'other' || !label) continue;
+    if (matchesLunchSourceLabel(text, [label])) return source;
   }
-  if (
-    /\bB\b|Ｂ|廠商B|店家B|B便當|b便當/i.test(text) ||
-    matchesLunchSourceLabel(text, [QUICK_MEAL_SOURCE_LABELS.vendorB, siteLabels.vendorB])
-  ) {
-    return 'vendorB';
-  }
+  if (/\bA\b|Ａ|廠商A|店家A|A便當|a便當/i.test(text)) return 'vendorA';
+  if (/\bB\b|Ｂ|廠商B|店家B|B便當|b便當/i.test(text)) return 'vendorB';
   if (/餐點來源：其他|其他便當|其他餐點/.test(text)) return 'other';
   return null;
 }
@@ -442,9 +442,13 @@ export type LunchReconciliationRow = {
   message: string;
 };
 
-export function buildLunchReconciliation(records: LunchReconciliationRecord[], siteId?: string): LunchReconciliationRow[] {
+// mealSourceLabels 應為呼叫端合併好的完整對照表(含歷史 vendorA/vendorB、固定的
+// selfPurchase/other,以及廠商管理目前+歷史廠商 id→名稱),否則新廠商會顯示空白名稱。
+export function buildLunchReconciliation(
+  records: LunchReconciliationRecord[],
+  mealSourceLabels: QuickMealSourceLabels = QUICK_MEAL_SOURCE_LABELS
+): LunchReconciliationRow[] {
   const rowMap = new Map<string, LunchReconciliationRow>();
-  const mealSourceLabels = getQuickMealSourceLabels(siteId);
 
   function dateKey(date: Date | string) {
     return typeof date === 'string' ? date.slice(0, 10) : date.toISOString().slice(0, 10);
@@ -457,7 +461,7 @@ export function buildLunchReconciliation(records: LunchReconciliationRecord[], s
     const row: LunchReconciliationRow = {
       date,
       source,
-      sourceLabel: mealSourceLabels[source],
+      sourceLabel: mealSourceLabels[source] ?? source,
       quickCount: 0,
       expenseCount: 0,
       expenseAmount: 0,
@@ -480,7 +484,7 @@ export function buildLunchReconciliation(records: LunchReconciliationRecord[], s
 
     if (record.type !== 'expense') continue;
     if (record.category === '便當餐費') {
-      const source = inferLunchExpenseSource(record.description, siteId);
+      const source = inferLunchExpenseSource(record.description, mealSourceLabels);
       if (!source) continue;
       const row = getRow(date, source);
       row.expenseCount += parseExpenseLunchCount(record.description);

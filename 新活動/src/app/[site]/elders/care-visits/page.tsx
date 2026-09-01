@@ -3,16 +3,21 @@ import { ClipboardList } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
 import { getCareVisitReminder, normalizeCareVisitRecords } from '@/lib/elder-care';
 import { SubmitButton } from '@/components/SubmitButton';
+import { Pagination } from '@/components/Pagination';
+import { normalizePage, paginateItems } from '@/lib/pagination';
 import { updateElderCareVisits } from '../actions';
 import { CareVisitFields } from '../ElderCareFields';
 import { ElderTrackingPageShell, EmptyTrackingState } from '../ElderTrackingSummary';
 
 export default async function ElderCareVisitsPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ site: string }>;
+  searchParams: Promise<{ page?: string }>;
 }) {
   const { site: siteId } = await params;
+  const requestedPage = normalizePage((await searchParams).page);
   const elders = await prisma.elder.findMany({
     where: { siteId, isActive: true },
     select: {
@@ -115,12 +120,13 @@ export default async function ElderCareVisitsPage({
       };
     })
     .sort((a, b) => Number(b.isOverdue) - Number(a.isOverdue) || a.name.localeCompare(b.name));
+  const paginatedItems = paginateItems(items, requestedPage, 10);
 
   return (
     <ElderTrackingPageShell
       siteId={siteId}
       title="關懷訪視紀錄"
-      description="在這裡直接填寫關懷訪視，內含可參考範例與開放式文字欄位。"
+      description="在這裡直接填寫關懷訪視；逾期個案優先，每頁顯示 10 位長者。"
       icon={ClipboardList}
       count={elders.length}
       actions={
@@ -135,7 +141,18 @@ export default async function ElderCareVisitsPage({
       {items.length === 0 ? (
         <EmptyTrackingState message="目前沒有長者資料，請先建立長者名單。" />
       ) : (
-        items.map((item) => item.element)
+        <div className="space-y-4">
+          <div className="text-center text-sm text-gray-500">
+            顯示第 {(paginatedItems.page - 1) * 10 + 1}–{Math.min(paginatedItems.page * 10, items.length)} 位，共 {items.length} 位
+          </div>
+          {paginatedItems.items.map((item) => item.element)}
+          <Pagination
+            pathname={`/${siteId}/elders/care-visits`}
+            params={{}}
+            page={paginatedItems.page}
+            totalPages={paginatedItems.totalPages}
+          />
+        </div>
       )}
     </ElderTrackingPageShell>
   );

@@ -5,8 +5,11 @@ import { prisma } from '@/lib/prisma';
 import { requireUser } from '@/lib/session';
 import { canAccessSite } from '@/lib/auth';
 import { LineConfigurationError, LinePushError, sendLineTestMessage } from '@/lib/line';
+import { generateLineBindingCode } from '@/lib/line-binding-code';
 import { getSiteConfig } from '@/config/sites';
 import { redirect } from 'next/navigation';
+
+const MAX_BINDING_CODE_ATTEMPTS = 5;
 
 function guard(siteId: string, user: Awaited<ReturnType<typeof requireUser>>) {
   if (!canAccessSite(user, siteId)) throw new Error('FORBIDDEN');
@@ -120,4 +123,31 @@ export async function dismissPendingRegistration(siteId: string, pendingId: stri
     data: { isLinked: true },
   });
   revalidatePath(`/${siteId}/line-settings`);
+}
+
+// ── 產生／重新產生長者綁定碼：家屬在 LINE 官方帳號輸入此碼即可自動綁定 ──────
+export async function regenerateElderBindingCode(siteId: string, formData: FormData) {
+  const user = await requireUser();
+  guard(siteId, user);
+
+  const elderId = String(formData.get('elderId') || '');
+  if (!elderId) throw new Error('長者不可空白');
+  const elder = await prisma.elder.findUnique({ where: { id: elderId }, select: { siteId: true } });
+  if (!elder || elder.siteId !== siteId) throw new Error('長者不存在');
+
+  for (let attempt = 0; attempt < MAX_BINDING_CODE_ATTEMPTS; attempt++) {
+    try {
+      await prisma.elder.update({
+        where: { id: elderId },
+        data: { lineBindingCode: generateLineBindingCode() },
+      });
+      revalidatePath(`/${siteId}/line-settings`);
+      return;
+    } catch (error) {
+      const isUniqueConflict =
+        error instanceof Error && 'code' in error && (error as { code?: string }).code === 'P2002';
+      if (!isUniqueConflict) throw error;
+    }
+  }
+  throw new Error('產生綁定碼失敗，請再試一次');
 }

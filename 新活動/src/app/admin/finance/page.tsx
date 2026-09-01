@@ -1,7 +1,8 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { ArrowLeft, DollarSign, Inbox } from 'lucide-react';
+import { DollarSign, Inbox } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
+import { BackLink } from '@/components/BackLink';
 import { getCurrentUser } from '@/lib/session';
 import { getMonthRange } from '@/lib/utils';
 
@@ -41,13 +42,7 @@ export default async function AdminFinancePage({
 
   return (
     <div className="max-w-4xl mx-auto p-4">
-      <Link
-        href="/"
-        className="mb-4 inline-flex items-center gap-1 text-sm text-gray-700 hover:text-gray-900 focus-visible:ring-2 focus-visible:ring-sky-500/30"
-      >
-        <ArrowLeft className="w-4 h-4" />
-        返回首頁
-      </Link>
+      <BackLink href="/" className="mb-4">返回首頁</BackLink>
 
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-xl font-bold text-gray-800 flex items-center gap-2">
@@ -98,8 +93,8 @@ export default async function AdminFinancePage({
         </div>
       </div>
 
-      <div className="bg-white rounded-xl shadow-sm p-4">
-        <table className="w-full text-sm">
+      <div className="overflow-x-auto rounded-xl bg-white p-4 shadow-sm">
+        <table className="min-w-[32rem] w-full text-sm">
           <thead>
             <tr className="border-b">
               <th className="text-left py-2">據點</th>

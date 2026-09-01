@@ -1,6 +1,6 @@
-import Link from 'next/link';
-import { ArrowLeft, FileSpreadsheet } from 'lucide-react';
+import { FileSpreadsheet } from 'lucide-react';
 import { ExcelDownloadButton, type ExcelSheet } from '@/components/ExcelDownloadButton';
+import { BackLink } from '@/components/BackLink';
 import { PrintButton } from '@/components/PrintButton';
 import { getSiteConfig } from '@/config/sites';
 import { prisma } from '@/lib/prisma';
@@ -256,13 +256,7 @@ export default async function EvaluationFormsPage({
   return (
     <div className="safe-area-x mx-auto max-w-6xl py-4 sm:py-5 print:max-w-none print:bg-white print:p-0">
       <div className="print:hidden">
-        <Link
-          href={`/${siteId}`}
-          className="mb-4 inline-flex items-center gap-1 text-sm text-gray-600 hover:text-gray-800"
-        >
-          <ArrowLeft className="h-4 w-4" />
-          返回首頁
-        </Link>
+        <BackLink href={`/${siteId}`} className="mb-4">返回首頁</BackLink>
         <div className="mb-4 rounded-xl bg-white p-5 shadow-sm">
           <div className="mb-4 flex items-start gap-3">
             <div className="rounded-xl bg-red-50 p-3 text-red-600">

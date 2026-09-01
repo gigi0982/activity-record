@@ -6,6 +6,7 @@ import { prisma } from '@/lib/prisma';
 import { requireUser } from '@/lib/session';
 import { canAccessSite } from '@/lib/auth';
 import { assertDateNotMonthlyLocked } from '@/lib/monthly-lock-server';
+import { parseActivityPhotos } from '@/lib/activity-photos';
 
 function guard(siteId: string, user: Awaited<ReturnType<typeof requireUser>>) {
   if (!canAccessSite(user, siteId)) throw new Error('FORBIDDEN');
@@ -58,10 +59,7 @@ export async function createActivity(siteId: string, formData: FormData) {
     .map((s) => s.trim())
     .filter(Boolean);
 
-  const photos = String(formData.get('photos') || '')
-    .split('\n')
-    .map((s) => s.trim())
-    .filter(Boolean);
+  const photos = parseActivityPhotos(formData.get('photos'));
 
   await assertDateNotMonthlyLocked(siteId, new Date(date), 'activities');
 
@@ -116,10 +114,7 @@ export async function updateActivity(siteId: string, activityId: string, formDat
     .map((s) => s.trim())
     .filter(Boolean);
 
-  const photos = String(formData.get('photos') || '')
-    .split('\n')
-    .map((s) => s.trim())
-    .filter(Boolean);
+  const photos = parseActivityPhotos(formData.get('photos'));
 
   const participants = parseParticipants(formData);
   await ensureParticipantsBelongToSite(siteId, participants);

@@ -1,9 +1,6 @@
-'use client';
-
 import Link from 'next/link';
 import type { ReactNode } from 'react';
-import { useMemo, useState } from 'react';
-import { FileSignature, FileSpreadsheet, Search, SlidersHorizontal } from 'lucide-react';
+import { FileSignature, FileSpreadsheet } from 'lucide-react';
 import { buildAssessmentScalesHref } from '@/lib/assessment-links';
 import { REQUIRED_SIGNED_DOCUMENT_TITLES_TEXT } from '@/lib/elder-signed-documents';
 import { formatCurrency, getWelfareStatusLabel } from '@/lib/transport-billing';
@@ -39,18 +36,6 @@ export type ElderListItem = {
   signedServiceApplicationDate: string | null;
 };
 
-type FilterValue =
-  | 'all'
-  | 'selfFunded'
-  | 'foreign'
-  | 'bd03'
-  | 'welfare'
-  | 'lineBound'
-  | 'customFee'
-  | 'familyMissing'
-  | 'signaturePending'
-  | 'signatureDone';
-
 function displayText(value: string | null | undefined) {
   const text = String(value || '').trim();
   if (!text || text === '[object Object]') return null;
@@ -74,114 +59,15 @@ function displayText(value: string | null | undefined) {
 }
 
 export function ElderList({ siteId, elders }: { siteId: string; elders: ElderListItem[] }) {
-  const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState<FilterValue>('all');
-
-  const visibleElders = useMemo(() => {
-    const normalizedQuery = query.trim().toLocaleLowerCase();
-    return elders.filter((elder) => {
-      const matchesFilter =
-        filter === 'all' ||
-        (filter === 'selfFunded' && elder.isSelfFunded) ||
-        (filter === 'foreign' && elder.isForeign) ||
-        (filter === 'bd03' && elder.bd03Quota !== null) ||
-        (filter === 'welfare' && !!elder.welfareStatus) ||
-        (filter === 'lineBound' && elder.hasLineBinding) ||
-        (filter === 'customFee' && elder.hasFeeOverride) ||
-        (filter === 'familyMissing' && !elder.emergencyName) ||
-        (filter === 'signaturePending' && !elder.hasSignedServiceApplication) ||
-        (filter === 'signatureDone' && elder.hasSignedServiceApplication);
-      if (!matchesFilter) return false;
-      if (!normalizedQuery) return true;
-      const haystack = [
-        elder.name,
-        elder.caseNumber,
-        elder.intakeDate,
-        elder.diagnosisDate,
-        elder.gender,
-        elder.welfareStatus ? getWelfareStatusLabel(elder.welfareStatus) : null,
-        elder.isLivingAlone ? '獨居' : null,
-        elder.emergencyName,
-        elder.emergencyPhone,
-        elder.emergencyRelation,
-        elder.hasLineBinding ? 'LINE 已綁定' : 'LINE 未綁定',
-        elder.hasFeeOverride ? '個別費率' : '預設費率',
-        elder.hasSignedServiceApplication ? '已匯出簽名 PDF' : '待家屬簽名',
-        elder.signedServiceApplicationDate,
-        elder.latestCdrLevel ? `CDR ${elder.latestCdrLevel}` : 'CDR 未填',
-        elder.latestCdrDate,
-        elder.latestAdlScore === null ? 'ADL 未填' : `ADL ${elder.latestAdlScore}`,
-        elder.latestAdlDate,
-        elder.latestIadlScore === null ? 'IADL 未填' : `IADL ${elder.latestIadlScore}`,
-        elder.latestIadlDate,
-        ...elder.staticInterests,
-        ...elder.dynamicInterests,
-        elder.caseSource,
-        elder.followUpHospital,
-      ]
-        .filter(Boolean)
-        .join(' ')
-        .toLocaleLowerCase();
-      return haystack.includes(normalizedQuery);
-    });
-  }, [elders, filter, query]);
-
   if (elders.length === 0) {
     return null;
   }
 
   return (
-    <div className="space-y-3">
-      <div className="sticky top-[62px] z-20 rounded-xl border border-gray-100 bg-white/95 p-3 shadow-sm backdrop-blur">
-        <div className="grid gap-2 md:grid-cols-[1fr_auto]">
-          <label className="relative block">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
-              <input
-                type="search"
-                value={query}
-                onChange={(event) => setQuery(event.currentTarget.value)}
-                placeholder="搜尋姓名、編號、評估、簽名狀態或家屬聯絡..."
-                aria-label="搜尋長者"
-                className="w-full rounded-lg border border-gray-300 bg-white py-2 pl-9 pr-3 text-sm"
-              />
-            </label>
-          <label className="relative block min-w-[11rem]">
-            <SlidersHorizontal className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
-            <select
-              value={filter}
-              onChange={(event) => setFilter(event.currentTarget.value as FilterValue)}
-              aria-label="篩選長者"
-              className="w-full rounded-lg border border-gray-300 bg-white py-2 pl-9 pr-3 text-sm"
-            >
-              <option value="all">全部長者</option>
-              <option value="bd03">已設定 BD03</option>
-              <option value="welfare">已設定身份別</option>
-              <option value="selfFunded">自費長者</option>
-              <option value="foreign">外籍照顧者</option>
-              <option value="lineBound">已綁定 LINE</option>
-              <option value="customFee">有個別費率</option>
-              <option value="familyMissing">未填緊急聯絡人</option>
-              <option value="signaturePending">待家屬簽名</option>
-              <option value="signatureDone">已完成簽名 PDF</option>
-            </select>
-          </label>
-        </div>
-        <div className="mt-2 text-sm text-gray-500">
-          顯示 {visibleElders.length} / {elders.length} 位；所有長者皆已載入，可用搜尋快速定位。
-        </div>
-      </div>
-
-      {visibleElders.length === 0 ? (
-      <div className="rounded-xl bg-white p-8 text-center text-base text-gray-500 shadow-sm">
-        找不到符合條件的長者
-      </div>
-      ) : (
-        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-          {visibleElders.map((elder) => (
-            <ElderCard key={elder.id} siteId={siteId} elder={elder} />
-          ))}
-        </div>
-      )}
+    <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+      {elders.map((elder) => (
+        <ElderCard key={elder.id} siteId={siteId} elder={elder} />
+      ))}
     </div>
   );
 }

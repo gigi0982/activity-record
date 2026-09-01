@@ -1,8 +1,7 @@
-import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { ArrowLeft } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
 import { buildActivityTopicOptions } from '@/lib/activity-topics';
+import { BackLink } from '@/components/BackLink';
 import { updateActivity, deleteActivity } from '../actions';
 import { ActivityForm } from '@/components/ActivityForm';
 
@@ -44,13 +43,7 @@ export default async function EditActivityPage({
 
   return (
     <div className="max-w-3xl mx-auto p-4">
-      <Link
-        href={`/${siteId}/activities`}
-        className="inline-flex items-center gap-1 text-gray-600 text-sm mb-4 hover:text-gray-800"
-      >
-        <ArrowLeft className="w-4 h-4" />
-        返回列表
-      </Link>
+      <BackLink href={`/${siteId}/activities`} className="mb-4">返回列表</BackLink>
 
       <div className="bg-white rounded-xl shadow-sm p-6">
         <h1 className="text-xl font-bold text-gray-800 mb-6">編輯活動</h1>

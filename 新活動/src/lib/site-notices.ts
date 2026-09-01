@@ -3,12 +3,18 @@ import { prisma } from './prisma';
 import { buildAssessmentScalesHref } from './assessment-links';
 import { formatDateInput, startOfUtcDay } from './date-utils';
 import { normalizeCdrAssessmentRecords, normalizeSiteAssessmentRecords, normalizeAdlAssessmentRecords, normalizeIadlAssessmentRecords } from './elder-assessment';
-import { buildAssessmentFrequencyReminders, type AssessmentFrequencyReminder } from './elder-assessment-reminders';
+import {
+  buildAssessmentFrequencyReminders,
+  groupAssessmentFrequencyReminders,
+  type AssessmentFrequencyReminder,
+} from './elder-assessment-reminders';
 import { getCertificateReminder } from './elder-support';
 import { getCareVisitReminder, normalizeCareVisitRecords, normalizeCaregiverBurdenScaleRecords, normalizeSatisfactionSurveyRecords } from './elder-care';
+import { buildReminderKey } from './reminder-dismissals';
 
 export type ManualSiteNotice = {
   id: string;
+  reminderKey: string;
   title: string;
   content: string | null;
   expiresAt: string | null;
@@ -18,6 +24,7 @@ export type ManualSiteNotice = {
 
 export type CertificateReminderNotice = {
   id: string;
+  reminderKey: string;
   elderId: string;
   elderName: string;
   documentDate: string | null;
@@ -29,6 +36,7 @@ export type CertificateReminderNotice = {
 
 export type SiteNoticePopupItem = {
   id: string;
+  reminderKey: string;
   kind: 'manual' | 'certificate' | 'careVisit' | 'assessmentAlert' | 'assessmentFrequency';
   title: string;
   content: string | null;
@@ -39,6 +47,7 @@ export type SiteNoticePopupItem = {
 
 export type AssessmentAlertNotice = {
   id: string;
+  reminderKey: string;
   elderId: string;
   elderName: string;
   cmsLevel: string | null;
@@ -49,6 +58,7 @@ export type AssessmentAlertNotice = {
 
 export type CareVisitReminderNotice = {
   id: string;
+  reminderKey: string;
   elderId: string;
   elderName: string;
   latestVisitedAt: string | null;
@@ -115,6 +125,7 @@ export const getSiteNoticeBundle = cache(async (siteId: string) => {
 
   const formattedManualNotices: ManualSiteNotice[] = manualNotices.map((notice) => ({
     id: notice.id,
+    reminderKey: buildReminderKey('manual', notice.id),
     title: notice.title,
     content: notice.content,
     expiresAt: formatDateInput(notice.expiresAt),
@@ -133,6 +144,7 @@ export const getSiteNoticeBundle = cache(async (siteId: string) => {
         return [
           {
             id: `certificate-${elder.id}`,
+            reminderKey: buildReminderKey('certificate', elder.id, 'missing', reminder.expiresDate),
             elderId: elder.id,
             elderName: elder.name,
             documentDate: null,
@@ -150,6 +162,12 @@ export const getSiteNoticeBundle = cache(async (siteId: string) => {
       return [
         {
           id: `certificate-${elder.id}`,
+          reminderKey: buildReminderKey(
+            'certificate',
+            elder.id,
+            formatDateInput(latestCertificate.documentDate),
+            reminder.expiresDate
+          ),
           elderId: elder.id,
           elderName: elder.name,
           documentDate: formatDateInput(latestCertificate.documentDate),
@@ -179,6 +197,7 @@ export const getSiteNoticeBundle = cache(async (siteId: string) => {
       return [
         {
           id: `care-visit-${elder.id}`,
+          reminderKey: buildReminderKey('care-visit', elder.id, reminder.nextDueDate),
           elderId: elder.id,
           elderName: elder.name,
           latestVisitedAt: reminder.latestVisitedAt,
@@ -203,6 +222,12 @@ export const getSiteNoticeBundle = cache(async (siteId: string) => {
     return [
       {
         id: `assessment-${elder.id}`,
+        reminderKey: buildReminderKey(
+          'assessment-alert',
+          elder.id,
+          elder.cdrLevel || '',
+          elder.cmsLevel || ''
+        ),
         elderId: elder.id,
         elderName: elder.name,
         cmsLevel: elder.cmsLevel,
@@ -237,9 +262,19 @@ export const getSiteNoticeBundle = cache(async (siteId: string) => {
     });
   });
 
+  const groupedAssessmentReminders = groupAssessmentFrequencyReminders(assessmentFrequencyReminders).map((reminder) => ({
+    ...reminder,
+    reminderKey: buildReminderKey(
+      'assessment-frequency',
+      reminder.elderId,
+      ...reminder.items.map((item) => `${item.assessmentKind}:${item.nextDueDate}`)
+    ),
+  }));
+
   const popupItems: SiteNoticePopupItem[] = [
     ...assessmentAlerts.map((alert) => ({
       id: alert.id,
+      reminderKey: alert.reminderKey,
       kind: 'assessmentAlert' as const,
       title: `${alert.elderName}｜${alert.alertLabel}`,
       content: null,
@@ -247,17 +282,19 @@ export const getSiteNoticeBundle = cache(async (siteId: string) => {
       href: assessmentFocusHref(siteId, alert.elderId, 'levelAlert'),
       tone: alert.tone,
     })),
-    ...assessmentFrequencyReminders.map((reminder) => ({
-      id: reminder.id,
+    ...groupedAssessmentReminders.map((reminder) => ({
+      id: `assessment-frequency-${reminder.elderId}`,
+      reminderKey: reminder.reminderKey,
       kind: 'assessmentFrequency' as const,
-      title: `${reminder.elderName}｜${reminder.assessmentLabel}`,
+      title: `${reminder.elderName}｜${reminder.items.map((item) => item.assessmentLabel).join('、')}`,
       content: null,
-      meta: `${compactReminderStatus(reminder.statusLabel)}｜期限 ${reminder.nextDueDate}`,
-      href: assessmentFocusHref(siteId, reminder.elderId, reminder.assessmentKind),
-      tone: reminder.tone,
+      meta: `${compactReminderStatus(reminder.statusLabel)}｜最早期限 ${reminder.earliestDueDate}`,
+      href: assessmentFocusHref(siteId, reminder.elderId, reminder.focusKind),
+      tone: 'red' as const,
     })),
     ...careVisitReminders.map((reminder) => ({
       id: reminder.id,
+      reminderKey: reminder.reminderKey,
       kind: 'careVisit' as const,
       title: `${reminder.elderName}｜關懷訪視`,
       content: reminder.latestNote,
@@ -267,6 +304,7 @@ export const getSiteNoticeBundle = cache(async (siteId: string) => {
     })),
     ...certificateReminders.map((reminder) => ({
       id: reminder.id,
+      reminderKey: reminder.reminderKey,
       kind: 'certificate' as const,
       title: `${reminder.elderName}｜診斷書`,
       content: reminder.notes,
@@ -276,6 +314,7 @@ export const getSiteNoticeBundle = cache(async (siteId: string) => {
     })),
     ...formattedManualNotices.map((notice) => ({
       id: notice.id,
+      reminderKey: notice.reminderKey,
       kind: 'manual' as const,
       title: notice.title,
       content: notice.content,
@@ -291,7 +330,36 @@ export const getSiteNoticeBundle = cache(async (siteId: string) => {
     careVisitReminders,
     assessmentAlerts,
     assessmentFrequencyReminders,
+    groupedAssessmentReminders,
     popupItems,
+  };
+});
+
+export const getVisibleSiteNoticeBundle = cache(async (siteId: string, userId: string) => {
+  const now = new Date();
+  const [bundle, dismissals] = await Promise.all([
+    getSiteNoticeBundle(siteId),
+    prisma.reminderDismissal.findMany({
+      where: {
+        siteId,
+        userId,
+        OR: [{ dismissedUntil: null }, { dismissedUntil: { gt: now } }],
+      },
+      select: { reminderKey: true },
+    }),
+  ]);
+  const hiddenKeys = new Set(dismissals.map((item) => item.reminderKey));
+  const visible = <T extends { reminderKey: string }>(items: T[]) =>
+    items.filter((item) => !hiddenKeys.has(item.reminderKey));
+
+  return {
+    ...bundle,
+    manualNotices: visible(bundle.manualNotices),
+    certificateReminders: visible(bundle.certificateReminders),
+    careVisitReminders: visible(bundle.careVisitReminders),
+    assessmentAlerts: visible(bundle.assessmentAlerts),
+    groupedAssessmentReminders: visible(bundle.groupedAssessmentReminders),
+    popupItems: visible(bundle.popupItems),
   };
 });
 

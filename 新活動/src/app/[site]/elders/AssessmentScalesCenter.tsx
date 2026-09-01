@@ -5,6 +5,7 @@ import { Component, useMemo, useState, type ErrorInfo, type ReactNode } from 're
 import { ChevronRight, Printer, RotateCcw, Search } from 'lucide-react';
 import { SubmitButton } from '@/components/SubmitButton';
 import { buildAssessmentScalesHref } from '@/lib/assessment-links';
+import { paginateItems } from '@/lib/pagination';
 import { getCertificateReminder } from '@/lib/elder-support';
 import type {
   AdlAssessmentRecord,
@@ -59,6 +60,8 @@ type AssessmentSummaryItem = {
   tone: Tone;
   activeDescription: string;
 };
+
+const ELDERS_PER_PAGE = 10;
 
 export type DeletedAssessmentRecordSummary = {
   recordType: 'careVisit' | 'satisfaction' | 'caregiverBurden' | 'cdr' | 'siteAssessment' | 'adl' | 'iadl';
@@ -169,6 +172,10 @@ export function AssessmentScalesCenter({
     () => queryFilteredElders.filter((elder) => matchesQuickFilter(elder, activeQuickFilter)),
     [activeQuickFilter, queryFilteredElders]
   );
+  const pageStateKey = `${query}:${activeQuickFilter || 'all'}`;
+  const [pageState, setPageState] = useState({ key: pageStateKey, value: 1 });
+  const requestedPage = pageState.key === pageStateKey ? pageState.value : 1;
+  const paginatedElders = paginateItems(visibleElders, requestedPage, ELDERS_PER_PAGE);
 
   const summary = useMemo(() => {
     const trackedCount = queryFilteredElders.filter(hasTrackingData).length;
@@ -305,7 +312,10 @@ export function AssessmentScalesCenter({
         </div>
       ) : (
         <div className="space-y-4">
-          {visibleElders.map((elder) => (
+          <div className="text-center text-sm text-gray-500">
+            顯示第 {(paginatedElders.page - 1) * ELDERS_PER_PAGE + 1}–{Math.min(paginatedElders.page * ELDERS_PER_PAGE, visibleElders.length)} 位，共 {visibleElders.length} 位
+          </div>
+          {paginatedElders.items.map((elder) => (
             <AssessmentCard
               key={elder.id}
               siteId={siteId}
@@ -318,6 +328,29 @@ export function AssessmentScalesCenter({
               shouldOpenEditor={shouldOpenEditor && focusedElderId === elder.id}
             />
           ))}
+          {paginatedElders.totalPages > 1 ? (
+            <nav className="flex items-center justify-center gap-3 pt-2" aria-label="據點評估分頁">
+              <button
+                type="button"
+                disabled={paginatedElders.page === 1}
+                onClick={() => setPageState({ key: pageStateKey, value: paginatedElders.page - 1 })}
+                className="min-h-11 rounded-xl border border-gray-200 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                上一頁
+              </button>
+              <span className="text-sm text-gray-500">
+                第 {paginatedElders.page} / {paginatedElders.totalPages} 頁
+              </span>
+              <button
+                type="button"
+                disabled={paginatedElders.page === paginatedElders.totalPages}
+                onClick={() => setPageState({ key: pageStateKey, value: paginatedElders.page + 1 })}
+                className="min-h-11 rounded-xl border border-gray-200 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                下一頁
+              </button>
+            </nav>
+          ) : null}
         </div>
       )}
     </div>

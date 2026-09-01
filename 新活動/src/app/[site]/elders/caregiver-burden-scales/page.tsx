@@ -2,6 +2,8 @@ import { BarChart3, CheckCircle2, Clock, TrendingUp } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
 import { normalizeCaregiverBurdenScaleRecords } from '@/lib/elder-care';
 import { calcBurdenLevel, burdenLevelBadgeClass } from '@/lib/caregiver-burden';
+import { normalizePage, paginateItems } from '@/lib/pagination';
+import { Pagination } from '@/components/Pagination';
 import {
   ElderTrackingPageShell,
   EmptyTrackingState,
@@ -10,10 +12,13 @@ import { GenerateLinkButton } from './GenerateLinkButton';
 
 export default async function ElderCaregiverBurdenScalesPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ site: string }>;
+  searchParams: Promise<{ page?: string }>;
 }) {
   const { site: siteId } = await params;
+  const requestedPage = normalizePage((await searchParams).page);
   const [elders, onlineSurveys] = await Promise.all([
     prisma.elder.findMany({
       where: { siteId, isActive: true },
@@ -144,6 +149,7 @@ export default async function ElderCaregiverBurdenScalesPage({
       };
     })
     .sort((a, b) => Number(a.hasRecord) - Number(b.hasRecord) || a.name.localeCompare(b.name));
+  const paginatedItems = paginateItems(items, requestedPage, 10);
 
   // ── 據點分析 ──────────────────────────────────────────────
   const avg = allScores.length > 0
@@ -158,7 +164,7 @@ export default async function ElderCaregiverBurdenScalesPage({
     <ElderTrackingPageShell
       siteId={siteId}
       title="照顧者負荷量表"
-      description="ZBI 22 題量表—手動登記或發送線上連結給照顧者填寫。"
+      description="ZBI 22 題量表—手動登記或發送線上連結給照顧者填寫；每頁顯示 10 位長者。"
       icon={BarChart3}
       count={elders.length}
     >
@@ -243,9 +249,19 @@ export default async function ElderCaregiverBurdenScalesPage({
       {items.length === 0 ? (
         <EmptyTrackingState message="目前沒有長者資料，請先建立長者名單。" />
       ) : (
-        items.map((item) => item.element)
+        <div className="space-y-4">
+          <div className="text-center text-sm text-gray-500">
+            顯示第 {(paginatedItems.page - 1) * 10 + 1}–{Math.min(paginatedItems.page * 10, items.length)} 位，共 {items.length} 位
+          </div>
+          {paginatedItems.items.map((item) => item.element)}
+          <Pagination
+            pathname={`/${siteId}/elders/caregiver-burden-scales`}
+            params={{}}
+            page={paginatedItems.page}
+            totalPages={paginatedItems.totalPages}
+          />
+        </div>
       )}
     </ElderTrackingPageShell>
   );
 }
-

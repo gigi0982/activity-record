@@ -240,7 +240,7 @@ describe('quick registration transport trip planning', () => {
           recorder: null,
           materials: null,
           notes: null,
-          photos: [],
+          photoCount: 0,
           purposes: [],
         },
         {
@@ -251,7 +251,7 @@ describe('quick registration transport trip planning', () => {
           recorder: null,
           materials: null,
           notes: null,
-          photos: [],
+          photoCount: 0,
           purposes: [],
         },
         {
@@ -262,7 +262,7 @@ describe('quick registration transport trip planning', () => {
           recorder: null,
           materials: null,
           notes: null,
-          photos: [],
+          photoCount: 0,
           purposes: [],
         },
       ]);
@@ -376,8 +376,8 @@ describe('quick registration transport trip planning', () => {
 
     assert.equal(luodongLabels.vendorA, '慈心便當');
     assert.equal(luodongLabels.vendorB, '庭香便當');
-    assert.equal(inferLunchExpenseSource('慈心便當 12份 × 70元', 'luodong'), 'vendorA');
-    assert.equal(inferLunchExpenseSource('庭香便當 8份 × 70元', 'luodong'), 'vendorB');
+    assert.equal(inferLunchExpenseSource('慈心便當 12份 × 70元', luodongLabels), 'vendorA');
+    assert.equal(inferLunchExpenseSource('庭香便當 8份 × 70元', luodongLabels), 'vendorB');
   });
 
   it('builds lunch reconciliation warnings by day and meal source', () => {
@@ -429,5 +429,26 @@ describe('quick registration transport trip planning', () => {
       { date: '2026-05-01', source: 'vendorB', quickCount: 1, expenseCount: 0, status: 'mismatch' },
       { date: '2026-05-02', source: 'selfPurchase', quickCount: 1, expenseCount: 0, status: 'selfPurchase' },
     ]);
+  });
+
+  it('resolves 廠商管理 vendor ids (not just legacy vendorA/vendorB) to real names in reconciliation', () => {
+    const vendorId = 'a1b2c3d4-0000-0000-0000-000000000001';
+    const rows = buildLunchReconciliation(
+      [
+        {
+          id: 'income-1',
+          type: 'income',
+          category: '餐費收入',
+          amount: 40,
+          date: new Date(Date.UTC(2026, 4, 1)),
+          description: `王小明 用餐 ${formatQuickMealSourceMarker(vendorId)} ${quickMarker('elder-1', 'meal')}`,
+        },
+      ],
+      { ...getQuickMealSourceLabels(), [vendorId]: '禾豐便當' }
+    );
+
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].source, vendorId);
+    assert.equal(rows[0].sourceLabel, '禾豐便當');
   });
 });

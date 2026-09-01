@@ -61,10 +61,12 @@ const GRID_COLUMNS = '160px 180px repeat(2,96px) repeat(6,54px) repeat(2,140px)'
 
 export function QuickRegistrationRows({
   elders,
-  mealSourceLabels,
+  elderMealSourceLabels,
+  caregiverMealSourceLabels,
 }: {
   elders: QuickRegistrationRow[];
-  mealSourceLabels: QuickMealSourceLabels;
+  elderMealSourceLabels: QuickMealSourceLabels;
+  caregiverMealSourceLabels: QuickMealSourceLabels;
 }) {
   const [rows, setRows] = useState<Record<string, RowState>>(() => buildInitialRows(elders));
 
@@ -240,7 +242,7 @@ export function QuickRegistrationRows({
                 fieldName="mealSource"
                 elderId={elder.id}
                 elderName={elder.name}
-                mealSourceLabels={mealSourceLabels}
+                mealSourceLabels={elderMealSourceLabels}
                 source={row.elderMealSource}
                 hasSelectedMeal={row.meal}
                 helperText="長者餐來源"
@@ -250,7 +252,7 @@ export function QuickRegistrationRows({
                 fieldName="caregiverMealSource"
                 elderId={elder.id}
                 elderName={elder.name}
-                mealSourceLabels={mealSourceLabels}
+                mealSourceLabels={caregiverMealSourceLabels}
                 source={row.caregiverMealSource}
                 hasSelectedMeal={row.caregiverMeal}
                 helperText="外傭餐來源"

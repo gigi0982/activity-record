@@ -1,6 +1,5 @@
 import Link from 'next/link';
 import {
-  ArrowLeft,
   Heart,
   AlertTriangle,
   Trash2,
@@ -9,10 +8,13 @@ import {
   TabletSmartphone,
 } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
+import { BackLink } from '@/components/BackLink';
+import { calculateBmi, normalizeHealthHistoryElderId } from '@/lib/health-metrics';
 import { getCheckedInElderIds } from '@/lib/quick-registration';
 import { todayTW } from '@/lib/utils';
 import { SubmitButton } from '@/components/SubmitButton';
 import { createHealthRecord, deleteHealthRecord } from './actions';
+import { HealthBodyMetricsFields } from './HealthBodyMetricsFields';
 import { HealthTimeControls } from './HealthTimeControls';
 
 function parseDateInput(dateText: string) {
@@ -42,7 +44,8 @@ function hasAbnormal(record?: {
 
 const HEALTH_GUIDE_STEPS = [
   '依名單逐位量測',
-  '輸入血壓、脈搏、體溫',
+  '輸入血壓、體重與身高',
+  'BMI 自動計算',
   '儲存後自動跳下一位',
 ] as const;
 
@@ -51,16 +54,23 @@ export default async function HealthPage({
   searchParams,
 }: {
   params: Promise<{ site: string }>;
-  searchParams: Promise<{ elder?: string; date?: string; slot?: string; saved?: string }>;
+  searchParams: Promise<{
+    elder?: string;
+    historyElder?: string;
+    date?: string;
+    slot?: string;
+    saved?: string;
+  }>;
 }) {
   const { site: siteId } = await params;
   const sp = await searchParams;
   const selectedDate = parseDateInput(sp.date || '') ? sp.date || todayTW() : todayTW();
   const selectedSlot = sp.slot === '下午' ? '下午' : '上午';
   const selectedDateValue = parseDateInput(selectedDate);
+  const requestedHistoryElderId = normalizeHealthHistoryElderId(sp.historyElder);
   if (!selectedDateValue) throw new Error('日期格式錯誤');
 
-  const [attendanceActivities, slotRecords, records] = await Promise.all([
+  const [attendanceActivities, slotRecords, records, allSiteElders] = await Promise.all([
     prisma.activity.findMany({
       where: { siteId, date: selectedDateValue, time: selectedSlot },
       select: {
@@ -79,6 +89,7 @@ export default async function HealthPage({
         pulse: true,
         temperature: true,
         weight: true,
+        height: true,
         bpStatus: true,
         tempStatus: true,
         notes: true,
@@ -86,7 +97,7 @@ export default async function HealthPage({
       orderBy: { createdAt: 'desc' },
     }),
     prisma.healthRecord.findMany({
-      where: { siteId, ...(sp.elder ? { elderId: sp.elder } : {}) },
+      where: { siteId, ...(requestedHistoryElderId ? { elderId: requestedHistoryElderId } : {}) },
       select: {
         id: true,
         date: true,
@@ -96,24 +107,25 @@ export default async function HealthPage({
         pulse: true,
         temperature: true,
         weight: true,
+        height: true,
         bpStatus: true,
         tempStatus: true,
         notes: true,
         elder: { select: { name: true } },
       },
       orderBy: [{ date: 'desc' }, { time: 'desc' }],
-      take: 50,
+      take: 51,
+    }),
+    prisma.elder.findMany({
+      where: { siteId },
+      select: { id: true, name: true, isActive: true },
+      orderBy: { name: 'asc' },
     }),
   ]);
 
-  const attendeeIds = getCheckedInElderIds(attendanceActivities, selectedSlot);
-  const elders = attendeeIds.length
-    ? await prisma.elder.findMany({
-        where: { siteId, isActive: true, id: { in: attendeeIds } },
-        select: { id: true, name: true },
-        orderBy: { name: 'asc' },
-      })
-    : [];
+  const attendeeIds = new Set(getCheckedInElderIds(attendanceActivities, selectedSlot));
+  const allActiveElders = allSiteElders.filter((elder) => elder.isActive);
+  const elders = allActiveElders.filter((elder) => attendeeIds.has(elder.id));
   const recordByElderId = new Map(slotRecords.map((record) => [record.elderId, record]));
   const firstUnrecorded = elders.find((elder) => !recordByElderId.has(elder.id));
   const selectedElder =
@@ -130,6 +142,14 @@ export default async function HealthPage({
   const nextElder = nextUnrecorded || nextByOrder;
   const completedCount = elders.filter((elder) => recordByElderId.has(elder.id)).length;
   const abnormalCount = slotRecords.filter((record) => hasAbnormal(record)).length;
+  const allComplete = elders.length > 0 && completedCount === elders.length;
+  const hasMoreHistory = records.length > 50;
+  const visibleRecords = records.slice(0, 50);
+  const historyElderId = allSiteElders.some((elder) => elder.id === requestedHistoryElderId)
+    ? requestedHistoryElderId
+    : undefined;
+  const historyElderName = allSiteElders.find((elder) => elder.id === historyElderId)?.name;
+  const historyElderQuery = historyElderId ? `&historyElder=${encodeURIComponent(historyElderId)}` : '';
 
   async function addAction(formData: FormData) {
     'use server';
@@ -137,14 +157,8 @@ export default async function HealthPage({
   }
 
   return (
-    <div className="mx-auto max-w-5xl p-4">
-      <Link
-        href={`/${siteId}`}
-        className="mb-4 inline-flex items-center gap-1 text-sm text-gray-600 hover:text-gray-800"
-      >
-        <ArrowLeft className="h-4 w-4" />
-        返回
-      </Link>
+    <div className="safe-area-x mx-auto max-w-5xl py-4 sm:py-5">
+      <BackLink href={`/${siteId}`} className="mb-4">返回</BackLink>
 
       <h1 className="mb-4 flex items-center gap-2 text-xl font-bold text-gray-800">
         <Heart className="h-5 w-5 text-rose-500" />
@@ -154,7 +168,7 @@ export default async function HealthPage({
       {sp.saved === '1' && (
         <div className="mb-4 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-700">
           <CheckCircle2 className="h-4 w-4" />
-          已儲存 {selectedDate} {selectedSlot} 健康量測，已切到下一位。
+          已儲存 {selectedDate} {selectedSlot} 健康量測，{allComplete ? '本時段已全部完成。' : '已切到下一位。'}
         </div>
       )}
 
@@ -167,9 +181,9 @@ export default async function HealthPage({
               <TabletSmartphone className="h-4 w-4" />
               {selectedDate} {selectedSlot}
             </div>
-            <h2 className="mt-4 text-3xl font-black tracking-tight md:text-4xl">平板健康量測助手</h2>
+            <h2 className="mt-4 text-3xl font-black tracking-tight md:text-4xl">健康量測助手</h2>
             <p className="mt-3 max-w-2xl text-base font-medium leading-7 text-rose-50 md:text-lg">
-              現場照著長者名單逐位紀錄血壓、脈搏與體溫；完成後系統會自動帶到下一位未登記長者，異常數值也會即時標示提醒。
+              現場照著長者名單逐位紀錄血壓、脈搏、體溫、體重與身高；BMI 會即時計算，完成後自動帶到下一位未登記長者。
             </p>
             <div className="mt-4 flex flex-wrap gap-2">
               {HEALTH_GUIDE_STEPS.map((step, index) => (
@@ -194,7 +208,12 @@ export default async function HealthPage({
         </div>
       </section>
 
-      <HealthTimeControls siteId={siteId} selectedDate={selectedDate} selectedSlot={selectedSlot} />
+      <HealthTimeControls
+        siteId={siteId}
+        selectedDate={selectedDate}
+        selectedSlot={selectedSlot}
+        historyElderId={historyElderId}
+      />
 
       <div className="mb-4 grid grid-cols-3 gap-3">
         <Stat label="報到人數" value={`${elders.length} 位`} />
@@ -202,12 +221,23 @@ export default async function HealthPage({
         <Stat label="異常提醒" value={`${abnormalCount} 筆`} highlight={abnormalCount > 0} />
       </div>
 
+      {allComplete ? (
+        <div role="status" className="mb-4 flex items-start gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 p-5 text-emerald-800 shadow-sm">
+          <CheckCircle2 className="mt-0.5 h-6 w-6 shrink-0" />
+          <div>
+            <h2 className="text-lg font-bold">本時段健康量測已全部完成</h2>
+            <p className="mt-1 text-sm">共 {completedCount} 位，異常提醒 {abnormalCount} 筆；仍可點選下方姓名檢查或修正。</p>
+          </div>
+        </div>
+      ) : null}
+
       {selectedElder ? (
         <form action={addAction} className="mb-4 rounded-2xl bg-white p-5 shadow-sm">
           <input type="hidden" name="elderId" value={selectedElder.id} />
           <input type="hidden" name="date" value={selectedDate} />
           <input type="hidden" name="time" value={selectedSlot} />
           <input type="hidden" name="nextElderId" value={nextElder?.id || selectedElder.id} />
+          <input type="hidden" name="historyElder" value={historyElderId || ''} />
 
           <div className="mb-4 flex items-start justify-between gap-3">
             <div>
@@ -220,7 +250,7 @@ export default async function HealthPage({
             <StatusBadge record={currentRecord} />
           </div>
 
-          <div className="grid gap-3 md:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
             <VitalInput
               label="收縮壓"
               name="systolic"
@@ -243,26 +273,23 @@ export default async function HealthPage({
             />
           </div>
 
-          <div className="mt-3 grid gap-3 md:grid-cols-[1fr_2fr]">
-            <VitalInput
-              label="體重 kg（選填）"
-              name="weight"
-              defaultValue={currentRecord?.weight ? String(currentRecord.weight) : undefined}
-              placeholder="選填"
-              step="0.1"
+          <HealthBodyMetricsFields
+            key={`${selectedDate}:${selectedSlot}:${selectedElder.id}`}
+            defaultHeight={currentRecord?.height ? String(currentRecord.height) : undefined}
+            defaultWeight={currentRecord?.weight ? String(currentRecord.weight) : undefined}
+          />
+
+          <div className="mt-3">
+            <label htmlFor="notes" className="mb-1 block text-sm font-medium text-gray-700">
+              備註
+            </label>
+            <input
+              id="notes"
+              name="notes"
+              defaultValue={currentRecord?.notes || ''}
+              placeholder="例如：飯後量測、今日精神較差"
+              className="min-h-11 w-full rounded-xl border border-gray-300 px-4 py-3 text-lg focus:border-rose-500 focus-visible:ring-2 focus-visible:ring-rose-500/30"
             />
-            <div>
-              <label htmlFor="notes" className="mb-1 block text-sm font-medium text-gray-700">
-                備註
-              </label>
-              <input
-                id="notes"
-                name="notes"
-                defaultValue={currentRecord?.notes || ''}
-                placeholder="例如：飯後量測、今日精神較差"
-                className="w-full rounded-xl border border-gray-300 px-4 py-3 text-lg focus:border-rose-500 focus-visible:ring-2 focus-visible:ring-rose-500/30"
-              />
-            </div>
           </div>
 
           <SubmitButton
@@ -289,7 +316,7 @@ export default async function HealthPage({
                 key={elder.id}
                 href={`/${siteId}/health?date=${encodeURIComponent(selectedDate)}&slot=${encodeURIComponent(
                   selectedSlot
-                )}&elder=${elder.id}`}
+                )}&elder=${elder.id}${historyElderQuery}`}
                 className={`rounded-xl border p-3 text-left text-sm transition ${
                   active
                     ? 'border-rose-300 bg-rose-50'
@@ -308,38 +335,63 @@ export default async function HealthPage({
         </div>
       </div>
 
-      <form className="mb-3">
+      <form className="mb-3 grid gap-2 sm:grid-cols-[1fr_auto]">
+        <input type="hidden" name="date" value={selectedDate} />
+        <input type="hidden" name="slot" value={selectedSlot} />
+        <input type="hidden" name="elder" value={selectedElder?.id || ''} />
+        <label htmlFor="history-elder" className="sr-only">選擇要查看健康監測歷程的長者</label>
         <select
-          name="elder"
-          defaultValue={sp.elder || ''}
-          className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm"
+          id="history-elder"
+          name="historyElder"
+          defaultValue={historyElderId || ''}
+          className="min-h-11 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm"
         >
           <option value="">全部長者歷史紀錄</option>
-          {elders.map((elder) => (
+          {allSiteElders.map((elder) => (
             <option key={elder.id} value={elder.id}>
-              {elder.name}
+              {elder.name}{elder.isActive ? '' : '（已停用）'}
             </option>
           ))}
         </select>
+        <button type="submit" className="min-h-11 rounded-lg bg-gray-800 px-4 py-2 text-sm font-medium text-white hover:bg-gray-700">
+          篩選歷史紀錄
+        </button>
       </form>
 
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 className="text-sm font-semibold text-gray-700">
+            健康監測歷程{historyElderName ? `：${historyElderName}` : ''}
+          </h3>
+          <p className="mt-0.5 text-xs text-gray-500">查看血壓、體重與 BMI 紀錄</p>
+        </div>
+        {hasMoreHistory ? (
+          <span className="text-xs text-gray-500">僅顯示最近 50 筆，可用上方長者篩選縮小範圍。</span>
+        ) : null}
+      </div>
+
       <div className="divide-y rounded-xl bg-white shadow-sm">
-        {records.length === 0 ? (
+        {visibleRecords.length === 0 ? (
           <p className="p-8 text-center text-sm text-gray-400">尚無紀錄</p>
         ) : (
-          records.map((record) => {
+          visibleRecords.map((record) => {
             const abnormal = hasAbnormal(record);
+            const recordDate = record.date.toISOString().split('T')[0];
+            const bmi = calculateBmi(
+              record.weight === null ? null : Number(record.weight),
+              record.height === null ? null : Number(record.height)
+            );
             return (
-              <div key={record.id} className="flex items-start justify-between p-3">
-                <div className="text-sm">
-                  <div className="flex items-center gap-2">
+              <div key={record.id} className="flex items-start justify-between gap-3 p-4">
+                <div className="min-w-0 text-sm">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                     <span className="font-semibold">{record.elder.name}</span>
                     <span className="text-xs text-gray-500">
-                      {record.date.toISOString().split('T')[0]} {record.time || ''}
+                      {recordDate} {record.time || ''}
                     </span>
                     {abnormal && <AlertTriangle className="h-3.5 w-3.5 text-orange-500" />}
                   </div>
-                  <div className="mt-1 space-x-3 text-xs text-gray-600">
+                  <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-gray-600">
                     {record.systolic && record.diastolic && (
                       <span>
                         血壓 {record.systolic}/{record.diastolic}{' '}
@@ -361,7 +413,9 @@ export default async function HealthPage({
                         )}
                       </span>
                     )}
-                    {record.weight && <span>重 {String(record.weight)}kg</span>}
+                    {record.height !== null && <span>高 {String(record.height)}cm</span>}
+                    {record.weight !== null && <span>重 {String(record.weight)}kg</span>}
+                    {bmi !== null && <span className="font-semibold text-rose-700">BMI {bmi.toFixed(1)}</span>}
                   </div>
                   {record.notes && <div className="mt-1 text-xs text-gray-500">{record.notes}</div>}
                 </div>
@@ -371,7 +425,11 @@ export default async function HealthPage({
                     await deleteHealthRecord(siteId, record.id);
                   }}
                 >
-                  <button type="submit" className="p-1 text-red-500 hover:text-red-700">
+                  <button
+                    type="submit"
+                    aria-label={`刪除 ${record.elder.name} ${recordDate} 的健康紀錄`}
+                    className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg text-red-500 hover:bg-red-50 hover:text-red-700"
+                  >
                     <Trash2 className="h-4 w-4" />
                   </button>
                 </form>

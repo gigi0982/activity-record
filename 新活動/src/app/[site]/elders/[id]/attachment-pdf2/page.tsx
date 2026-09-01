@@ -1,7 +1,7 @@
-import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { ArrowLeft, FileSignature } from 'lucide-react';
+import { FileSignature } from 'lucide-react';
 import { getSiteConfig } from '@/config/sites';
+import { BackLink } from '@/components/BackLink';
 import { prisma } from '@/lib/prisma';
 import { AttachmentPdf2Form } from './AttachmentPdf2Form';
 
@@ -30,13 +30,7 @@ export default async function AttachmentPdf2Page({
   return (
     <div className="safe-area-x mx-auto max-w-5xl py-4 sm:py-5 print:max-w-none print:bg-white print:p-0">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3 print:hidden">
-        <Link
-          href={`/${siteId}/elders/${id}`}
-          className="inline-flex items-center gap-1 text-sm text-gray-600 hover:text-gray-800"
-        >
-          <ArrowLeft className="h-4 w-4" />
-          返回長者資料
-        </Link>
+        <BackLink href={`/${siteId}/elders/${id}`}>返回長者資料</BackLink>
       </div>
 
       <section className="rounded-2xl border border-gray-100 bg-white shadow-sm print:rounded-none print:border-0 print:shadow-none">

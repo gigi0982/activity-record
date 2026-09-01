@@ -1,7 +1,7 @@
 import { notFound } from 'next/navigation';
-import Link from 'next/link';
-import { ArrowLeft, ShieldCheck } from 'lucide-react';
+import { ShieldCheck } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
+import { BackLink } from '@/components/BackLink';
 import { getCurrentUser } from '@/lib/session';
 import { createUser, resetPassword, toggleUserActive } from './actions';
 
@@ -19,13 +19,7 @@ export default async function AdminUsersPage() {
 
   return (
     <div className="max-w-4xl mx-auto p-4">
-      <Link
-        href="/"
-        className="mb-4 inline-flex items-center gap-1 text-sm text-gray-700 hover:text-gray-900 focus-visible:ring-2 focus-visible:ring-sky-500/30"
-      >
-        <ArrowLeft className="w-4 h-4" />
-        返回首頁
-      </Link>
+      <BackLink href="/" className="mb-4">返回首頁</BackLink>
 
       <h1 className="text-xl font-bold text-gray-800 mb-4 flex items-center gap-2">
         <ShieldCheck className="w-5 h-5 text-red-600" />

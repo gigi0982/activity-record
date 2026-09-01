@@ -1,6 +1,6 @@
-import Link from 'next/link';
-import { ArrowLeft, Calendar, Trash2 } from 'lucide-react';
+import { Calendar, Trash2 } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
+import { BackLink } from '@/components/BackLink';
 import { createSchedule, deleteSchedule } from './actions';
 
 const WEEKDAY_NAMES = ['週日', '週一', '週二', '週三', '週四', '週五', '週六'];
@@ -40,13 +40,7 @@ export default async function SchedulePage({ params }: { params: Promise<{ site:
 
   return (
     <div className="max-w-3xl mx-auto p-4">
-      <Link
-        href={`/${siteId}`}
-        className="inline-flex items-center gap-1 text-gray-600 text-sm mb-4 hover:text-gray-800"
-      >
-        <ArrowLeft className="w-4 h-4" />
-        返回
-      </Link>
+      <BackLink href={`/${siteId}`} className="mb-4">返回</BackLink>
 
       <h1 className="text-xl font-bold text-gray-800 mb-4 flex items-center gap-2">
         <Calendar className="w-5 h-5 text-sky-600" />

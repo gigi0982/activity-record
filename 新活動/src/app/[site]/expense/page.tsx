@@ -1,7 +1,7 @@
-import Link from 'next/link';
 import { revalidatePath } from 'next/cache';
-import { ArrowLeft, ChevronDown, Info, Wallet, Trash2, UtensilsCrossed } from 'lucide-react';
+import { ChevronDown, Info, Wallet, Trash2, UtensilsCrossed } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
+import { BackLink } from '@/components/BackLink';
 import { requireUser } from '@/lib/session';
 import { canManageAllExpenseCategories, getVisibleExpenseCategories } from '@/lib/expense-visibility';
 import {
@@ -36,7 +36,7 @@ export default async function ExpensePage({
   const mealSourceLabels = getQuickMealSourceLabels(siteId);
   const previousMonth = getPreviousMonthKey(month);
 
-  const [records, driverTrips, mealRecords, previousRecords, currentSnapshot, snapshotHistory] = await Promise.all([
+  const [records, driverTrips, mealRecords, previousRecords, currentSnapshot, snapshotHistory, mealVendors] = await Promise.all([
     prisma.financeRecord.findMany({
       where: {
         siteId,
@@ -113,7 +113,13 @@ export default async function ExpensePage({
           },
         })
       : Promise.resolve([]),
+    prisma.mealVendor.findMany({
+      where: { siteId, isActive: true },
+      select: { name: true },
+      orderBy: { name: 'asc' },
+    }),
   ]);
+  const lunchVendorNames = [...new Set(mealVendors.map((vendor) => vendor.name))];
 
   // 依日期分組統計用餐份數
   const mealByDate = new Map<string, { elder: number; caregiver: number }>();
@@ -234,13 +240,7 @@ export default async function ExpensePage({
 
   return (
     <div className="max-w-3xl mx-auto p-4">
-      <Link
-        href={`/${siteId}`}
-        className="inline-flex items-center gap-1 text-gray-600 text-sm mb-4 hover:text-gray-800"
-      >
-        <ArrowLeft className="w-4 h-4" />
-        返回
-      </Link>
+      <BackLink href={`/${siteId}`} className="mb-4">返回</BackLink>
 
       <h1 className="text-xl font-bold text-gray-800 mb-4 flex items-center gap-2">
         <Wallet className="w-5 h-5 text-emerald-600" />
@@ -322,12 +322,19 @@ export default async function ExpensePage({
               <input
                 name="lunchSource"
                 list="lunch-source-options"
-                placeholder={`便當店家（可輸入或選 ${mealSourceLabels.vendorA}／${mealSourceLabels.vendorB}）`}
+                placeholder={
+                  lunchVendorNames.length > 0
+                    ? `便當店家（可輸入或選 ${lunchVendorNames.join('／')}）`
+                    : `便當店家（可到「廠商管理」設定常用廠商，或直接輸入 ${mealSourceLabels.vendorA}／${mealSourceLabels.vendorB}）`
+                }
                 className="px-3 py-2 border border-gray-300 rounded-lg text-sm"
               />
               <datalist id="lunch-source-options">
-              <option value={mealSourceLabels.vendorA} />
-              <option value={mealSourceLabels.vendorB} />
+                {lunchVendorNames.map((name) => (
+                  <option key={name} value={name} />
+                ))}
+                <option value={mealSourceLabels.vendorA} />
+                <option value={mealSourceLabels.vendorB} />
                 <option value="其他便當" />
               </datalist>
               <select

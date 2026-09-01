@@ -26,6 +26,7 @@ import {
   withQuickParticipantStatus,
 } from '@/lib/quick-registration';
 import { requireUser } from '@/lib/session';
+import { buildQuickMealSourceLabels } from '@/lib/meal-vendors';
 import { assertDateNotMonthlyLocked } from '@/lib/monthly-lock-server';
 import {
   BD03_TRANSPORT_UNIT_FEE,
@@ -84,14 +85,12 @@ function getActiveSlotStatuses(statuses: Map<string, QuickSlotStatus>) {
   return new Map([...statuses].filter(([, status]) => status === 'regular' || status === 'unpaid'));
 }
 
-function getMealSources(formData: FormData, fieldName: string) {
+// validSources = 'selfPurchase'、'other'，加上該類別(長餐/外餐)目前啟用中的廠商 id。
+function getMealSources(formData: FormData, fieldName: string, validSources: Set<string>) {
   const sources = new Map<string, QuickMealSource>();
   for (const rawValue of formData.getAll(fieldName)) {
     const [elderId, rawSource] = String(rawValue).split('|');
-    if (
-      elderId &&
-      (rawSource === 'vendorA' || rawSource === 'vendorB' || rawSource === 'selfPurchase' || rawSource === 'other')
-    ) {
+    if (elderId && rawSource && validSources.has(rawSource)) {
       sources.set(elderId, rawSource);
     }
   }
@@ -191,7 +190,7 @@ async function upsertActivityForSlot(
   participants: Map<string, QuickSlotStatus>
 ) {
   const elderIds = [...participants.keys()];
-  const existingActivities = await tx.activity.findMany({
+  const existingActivityRows = await tx.activity.findMany({
     where: { siteId, date, time },
     select: {
       id: true,
@@ -201,11 +200,24 @@ async function upsertActivityForSlot(
       recorder: true,
       materials: true,
       notes: true,
-      photos: true,
       purposes: true,
     },
     orderBy: { createdAt: 'desc' },
   });
+  // 只取照片張數判斷是否為空白重複活動，避免把 base64 照片整包讀出來。
+  const photoCounts =
+    existingActivityRows.length > 0
+      ? await tx.$queryRaw<{ id: string; count: number }[]>`
+          SELECT id, COALESCE(array_length(photos, 1), 0)::int AS count
+          FROM activities
+          WHERE id = ANY(${existingActivityRows.map((activity) => activity.id)}::uuid[])
+        `
+      : [];
+  const photoCountById = new Map(photoCounts.map((row) => [row.id, Number(row.count)]));
+  const existingActivities = existingActivityRows.map((activity) => ({
+    ...activity,
+    photoCount: photoCountById.get(activity.id) ?? 0,
+  }));
   const { existingActivity, duplicateIds, safeDuplicateIds } =
     resolveQuickActivitySyncTarget(existingActivities);
 
@@ -303,17 +315,8 @@ export async function saveQuickAttendance(siteId: string, formData: FormData) {
   const caregiverDropoffPM = getCheckedSet(formData, 'caregiverDropoffPM');
   const meal = getCheckedSet(formData, 'meal');
   const caregiverMeal = getCheckedSet(formData, 'caregiverMeal');
-  const elderMealSources = getMealSources(formData, 'mealSource');
-  const caregiverMealSources = getMealSources(formData, 'caregiverMealSource');
 
-  for (const [elderId] of elderMealSources) {
-    if (!meal.has(elderId)) elderMealSources.delete(elderId);
-  }
-  for (const [elderId] of caregiverMealSources) {
-    if (!caregiverMeal.has(elderId)) caregiverMealSources.delete(elderId);
-  }
-
-  const [site, existingActivities, monthlyDriverTrips, existingAutoFinanceRecords] = await Promise.all([
+  const [site, existingActivities, monthlyDriverTrips, existingAutoFinanceRecords, mealVendors] = await Promise.all([
     prisma.site.findUnique({ where: { id: siteId }, select: { feeRates: true } }),
     prisma.activity.findMany({
       where: { siteId, date, time: { in: [AM_LABEL, PM_LABEL] } },
@@ -336,9 +339,35 @@ export async function saveQuickAttendance(siteId: string, formData: FormData) {
       },
       select: { description: true },
     }),
+    prisma.mealVendor.findMany({
+      where: { siteId, isActive: true },
+      select: { id: true, name: true, kind: true },
+    }),
   ]);
 
   if (!site) throw new Error('據點不存在');
+
+  const elderVendors = mealVendors.filter((vendor) => vendor.kind === 'elder');
+  const caregiverVendors = mealVendors.filter((vendor) => vendor.kind === 'caregiver');
+  const elderMealSourceLabels = buildQuickMealSourceLabels(elderVendors, siteId);
+  const caregiverMealSourceLabels = buildQuickMealSourceLabels(caregiverVendors, siteId);
+  const elderMealSources = getMealSources(
+    formData,
+    'mealSource',
+    new Set(Object.keys(elderMealSourceLabels))
+  );
+  const caregiverMealSources = getMealSources(
+    formData,
+    'caregiverMealSource',
+    new Set(Object.keys(caregiverMealSourceLabels))
+  );
+
+  for (const [elderId] of elderMealSources) {
+    if (!meal.has(elderId)) elderMealSources.delete(elderId);
+  }
+  for (const [elderId] of caregiverMealSources) {
+    if (!caregiverMeal.has(elderId)) caregiverMealSources.delete(elderId);
+  }
 
   const preserveAM =
     slotAM.size === 0 &&
@@ -471,7 +500,7 @@ export async function saveQuickAttendance(siteId: string, formData: FormData) {
         description: `${withQuickMealSource(
           `${dateText} ${elder.name} 用餐 × $${rates.mealFee}`,
           elderMealSources.get(elder.id) ?? '',
-          siteId
+          elderMealSourceLabels[elderMealSources.get(elder.id) ?? ''] ?? ''
         )} ${quickMarker(elder.id, 'meal')}`,
         createdBy: QUICK_AUTO_CREATED_BY,
       });
@@ -487,7 +516,7 @@ export async function saveQuickAttendance(siteId: string, formData: FormData) {
         description: `${withQuickMealSource(
           `${dateText} ${elder.name} 外傭用餐 × $${rates.caregiverMealFee}`,
           caregiverMealSources.get(elder.id) ?? '',
-          siteId
+          caregiverMealSourceLabels[caregiverMealSources.get(elder.id) ?? ''] ?? ''
         )} ${quickMarker(elder.id, 'caregiverMeal')}`,
         createdBy: QUICK_AUTO_CREATED_BY,
       });

@@ -1,6 +1,6 @@
-import Link from 'next/link';
-import { ArrowLeft, GitCompare } from 'lucide-react';
+import { GitCompare } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
+import { BackLink } from '@/components/BackLink';
 
 function getQuarterRange(year: number, q: number) {
   const startMonth = (q - 1) * 3;
@@ -61,13 +61,7 @@ export default async function ComparePage({
 
   return (
     <div className="max-w-3xl mx-auto p-4">
-      <Link
-        href={`/${siteId}/reports/quarterly`}
-        className="mb-4 inline-flex items-center gap-1 text-sm text-gray-700 hover:text-gray-900 focus-visible:ring-2 focus-visible:ring-sky-500/30"
-      >
-        <ArrowLeft className="w-4 h-4" />
-        返回季度報表
-      </Link>
+      <BackLink href={`/${siteId}/reports/quarterly`} className="mb-4">返回季度報表</BackLink>
 
       <h1 className="text-xl font-bold text-gray-800 mb-4 flex items-center gap-2">
         <GitCompare className="w-5 h-5 text-indigo-600" />
@@ -131,8 +125,8 @@ export default async function ComparePage({
         </button>
       </form>
 
-      <div className="bg-white rounded-xl shadow-sm p-4">
-        <table className="w-full text-sm">
+      <div className="overflow-x-auto rounded-xl bg-white p-4 shadow-sm">
+        <table className="min-w-[32rem] w-full text-sm">
           <thead>
             <tr className="border-b">
               <th className="text-left py-2">指標</th>

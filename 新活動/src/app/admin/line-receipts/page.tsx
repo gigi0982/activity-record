@@ -1,7 +1,10 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { ArrowLeft, CheckCircle2, FileImage, Inbox, Trash2 } from 'lucide-react';
+import { CheckCircle2, FileImage, Inbox, Trash2 } from 'lucide-react';
 import { FinanceType } from '@prisma/client';
+import { BackLink } from '@/components/BackLink';
+import { Pagination } from '@/components/Pagination';
+import { normalizePage } from '@/lib/pagination';
 import { getAllSites } from '@/config/sites';
 import { EXPENSE_CATEGORIES, INCOME_CATEGORIES } from '@/lib/line-receipt-draft';
 import { prisma } from '@/lib/prisma';
@@ -14,10 +17,12 @@ const STATUS_LABELS: Record<string, string> = {
   ignored: '已忽略',
 };
 
+const PAGE_SIZE = 20;
+
 export default async function AdminLineReceiptsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ status?: string }>;
+  searchParams: Promise<{ status?: string; page?: string }>;
 }) {
   const me = await getCurrentUser();
   if (!me || (me.role !== 'superAdmin' && me.role !== 'financeAdmin')) notFound();
@@ -25,22 +30,21 @@ export default async function AdminLineReceiptsPage({
   const sp = await searchParams;
   const status = sp.status === 'confirmed' || sp.status === 'ignored' ? sp.status : 'pending';
   const sites = getAllSites();
+  // 發票照片是 base64（單張最大 3MB），一次撈 80 筆會產生數百 MB egress，因此改為分頁。
+  const total = await prisma.lineReceiptDraft.count({ where: { status } });
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const page = Math.min(normalizePage(sp.page), totalPages);
   const drafts = await prisma.lineReceiptDraft.findMany({
     where: { status },
     orderBy: { createdAt: status === 'pending' ? 'asc' : 'desc' },
-    take: 80,
+    skip: (page - 1) * PAGE_SIZE,
+    take: PAGE_SIZE,
   });
   const today = new Date().toISOString().slice(0, 10);
 
   return (
     <div className="safe-area-x mx-auto max-w-6xl py-4 sm:py-6">
-      <Link
-        href="/admin/finance"
-        className="mb-4 inline-flex items-center gap-1 text-sm text-gray-700 hover:text-gray-900 focus-visible:ring-2 focus-visible:ring-sky-500/30"
-      >
-        <ArrowLeft className="h-4 w-4" />
-        返回財務總覽
-      </Link>
+      <BackLink href="/admin/finance" className="mb-4">返回財務總覽</BackLink>
 
       <div className="mb-5 rounded-3xl border border-emerald-100 bg-white p-5 shadow-sm">
         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -225,6 +229,13 @@ export default async function AdminLineReceiptsPage({
           })}
         </div>
       )}
+
+      <Pagination
+        pathname="/admin/line-receipts"
+        params={{ status }}
+        page={page}
+        totalPages={totalPages}
+      />
     </div>
   );
 }

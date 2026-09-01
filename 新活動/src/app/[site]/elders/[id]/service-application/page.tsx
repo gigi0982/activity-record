@@ -1,7 +1,7 @@
-import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { ArrowLeft, FileSignature } from 'lucide-react';
+import { FileSignature } from 'lucide-react';
 import { getSiteConfig } from '@/config/sites';
+import { BackLink } from '@/components/BackLink';
 import { PrintButton } from '@/components/PrintButton';
 import { formatDateInput } from '@/lib/date-utils';
 import { prisma } from '@/lib/prisma';
@@ -54,13 +54,7 @@ export default async function ServiceApplicationPage({
   return (
     <div className="safe-area-x mx-auto max-w-5xl py-4 sm:py-5 print:max-w-none print:bg-white print:p-0">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3 print:hidden">
-        <Link
-          href={`/${siteId}/elders/${id}`}
-          className="inline-flex items-center gap-1 text-sm text-gray-600 hover:text-gray-800"
-        >
-          <ArrowLeft className="h-4 w-4" />
-          返回長者資料
-        </Link>
+        <BackLink href={`/${siteId}/elders/${id}`}>返回長者資料</BackLink>
         <PrintButton label="匯出 PDF" />
       </div>
 

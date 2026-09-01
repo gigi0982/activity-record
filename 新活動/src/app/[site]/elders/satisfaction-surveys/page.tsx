@@ -1,6 +1,8 @@
 import { Heart } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
 import { normalizeSatisfactionSurveyRecords } from '@/lib/elder-care';
+import { normalizePage, paginateItems } from '@/lib/pagination';
+import { Pagination } from '@/components/Pagination';
 import {
   ElderTrackingCard,
   ElderTrackingPageShell,
@@ -9,10 +11,13 @@ import {
 
 export default async function ElderSatisfactionSurveysPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ site: string }>;
+  searchParams: Promise<{ page?: string }>;
 }) {
   const { site: siteId } = await params;
+  const requestedPage = normalizePage((await searchParams).page);
   const elders = await prisma.elder.findMany({
     where: { siteId, isActive: true },
     select: {
@@ -65,19 +70,31 @@ export default async function ElderSatisfactionSurveysPage({
       };
     })
     .sort((a, b) => Number(a.hasRecord) - Number(b.hasRecord) || a.name.localeCompare(b.name));
+  const paginatedItems = paginateItems(items, requestedPage, 10);
 
   return (
     <ElderTrackingPageShell
       siteId={siteId}
       title="滿意度調查"
-      description="查看各長者最近一次滿意度調查日期、分數與補充意見。"
+      description="查看各長者最近一次滿意度調查日期、分數與補充意見；每頁顯示 10 位長者。"
       icon={Heart}
       count={elders.length}
     >
       {items.length === 0 ? (
         <EmptyTrackingState message="目前沒有長者資料，請先建立長者名單。" />
       ) : (
-        items.map((item) => item.element)
+        <div className="space-y-4">
+          <div className="text-center text-sm text-gray-500">
+            顯示第 {(paginatedItems.page - 1) * 10 + 1}–{Math.min(paginatedItems.page * 10, items.length)} 位，共 {items.length} 位
+          </div>
+          {paginatedItems.items.map((item) => item.element)}
+          <Pagination
+            pathname={`/${siteId}/elders/satisfaction-surveys`}
+            params={{}}
+            page={paginatedItems.page}
+            totalPages={paginatedItems.totalPages}
+          />
+        </div>
       )}
     </ElderTrackingPageShell>
   );

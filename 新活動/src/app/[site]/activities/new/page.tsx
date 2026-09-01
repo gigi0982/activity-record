@@ -1,8 +1,7 @@
-import Link from 'next/link';
-import { ArrowLeft } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
 import { todayTW } from '@/lib/utils';
 import { buildActivityTopicOptions } from '@/lib/activity-topics';
+import { BackLink } from '@/components/BackLink';
 import { QUICK_AUTO_CREATED_BY, AM_LABEL, PM_LABEL, getQuickParticipantStatus } from '@/lib/quick-registration';
 import { createActivity } from '../actions';
 import { ActivityForm } from '@/components/ActivityForm';
@@ -61,13 +60,7 @@ export default async function NewActivityPage({ params }: { params: Promise<{ si
 
   return (
     <div className="max-w-3xl mx-auto p-4">
-      <Link
-        href={`/${siteId}/activities`}
-        className="inline-flex items-center gap-1 text-gray-600 text-sm mb-4 hover:text-gray-800"
-      >
-        <ArrowLeft className="w-4 h-4" />
-        返回列表
-      </Link>
+      <BackLink href={`/${siteId}/activities`} className="mb-4">返回列表</BackLink>
 
       <div className="bg-white rounded-xl shadow-sm p-6">
         <h1 className="text-xl font-bold text-gray-800 mb-6">新增活動</h1>

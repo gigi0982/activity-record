@@ -1,7 +1,8 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { ArrowLeft, ShieldAlert } from 'lucide-react';
+import { ShieldAlert } from 'lucide-react';
 import { getAllSites } from '@/config/sites';
+import { BackLink } from '@/components/BackLink';
 import { formatAuditMetadataPreview, normalizeAuditFilters, AUDIT_SEVERITIES } from '@/lib/audit-view';
 import { prisma } from '@/lib/prisma';
 import { getCurrentUser } from '@/lib/session';
@@ -38,13 +39,7 @@ export default async function AdminAuditPage({
 
   return (
     <div className="mx-auto max-w-6xl p-4">
-      <Link
-        href="/"
-        className="mb-4 inline-flex items-center gap-1 text-sm text-gray-700 hover:text-gray-900 focus-visible:ring-2 focus-visible:ring-sky-500/30"
-      >
-        <ArrowLeft className="h-4 w-4" />
-        返回首頁
-      </Link>
+      <BackLink href="/" className="mb-4">返回首頁</BackLink>
 
       <section className="rounded-3xl border border-rose-100 bg-white p-5 shadow-sm">
         <div className="flex flex-wrap items-start justify-between gap-3">

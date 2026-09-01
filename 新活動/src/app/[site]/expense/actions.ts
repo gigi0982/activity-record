@@ -83,13 +83,32 @@ function formatUnitPrice(value: number) {
 
 type LunchVendorSource = Exclude<QuickMealSource, '' | 'selfPurchase'>;
 
-function resolveLunchVendorSource(siteId: string, rawSource: string, rawVendorLabel: string) {
+// vendors：廠商管理目前啟用中的長餐+外餐廠商，用來讓手動輸入的便當店家名稱
+// 對應到跟快速登記相同的廠商 id，餐費核對(月結報表)才能正確鉤稽份數。
+function resolveLunchVendorSource(
+  siteId: string,
+  rawSource: string,
+  rawVendorLabel: string,
+  vendors: { id: string; name: string }[]
+) {
   const sourceText = rawSource.trim();
   const vendorLabel = rawVendorLabel.trim();
   const normalizedSource = sourceText.toLowerCase();
   const mealSourceLabels = getQuickMealSourceLabels(siteId);
 
   if (!sourceText && !vendorLabel) return null;
+
+  const matchedVendor = vendors.find(
+    (vendor) => vendor.name === sourceText || vendor.name === vendorLabel
+  );
+  if (matchedVendor) {
+    return {
+      source: matchedVendor.id as LunchVendorSource,
+      label: vendorLabel && vendorLabel !== matchedVendor.name
+        ? `${matchedVendor.name}（${vendorLabel}）`
+        : matchedVendor.name,
+    };
+  }
 
   if (
     sourceText === 'vendorA' ||
@@ -125,7 +144,7 @@ function resolveLunchVendorSource(siteId: string, rawSource: string, rawVendorLa
   };
 }
 
-function buildLunchExpenseDescription(siteId: string, formData: FormData, amount: number, category: string) {
+async function buildLunchExpenseDescription(siteId: string, formData: FormData, amount: number, category: string) {
   const rawDescription = String(formData.get('description') || '').trim();
   if (!LUNCH_EXPENSE_CATEGORIES.has(category)) return rawDescription || null;
 
@@ -142,8 +161,11 @@ function buildLunchExpenseDescription(siteId: string, formData: FormData, amount
     rawCount,
   ].some(Boolean);
   if (!hasStructuredLunchFields) return rawDescription || null;
-  if (!hasStructuredLunchFields) return rawDescription || null;
-  const vendorSource = resolveLunchVendorSource(siteId, rawSource, rawVendorLabel);
+  const vendors = await prisma.mealVendor.findMany({
+    where: { siteId, isActive: true },
+    select: { id: true, name: true },
+  });
+  const vendorSource = resolveLunchVendorSource(siteId, rawSource, rawVendorLabel, vendors);
   if (!vendorSource) throw new Error('便當店家不可空白');
   if (
     rawTarget !== 'elder' &&
@@ -179,7 +201,7 @@ export async function createFinance(siteId: string, formData: FormData) {
   if (!canManageAllExpenseCategories(user.role) && !canAccessExpenseCategory(user.role, category)) {
     throw new Error('據點帳號目前只能登記零用金收入或支出');
   }
-  const description = buildLunchExpenseDescription(siteId, formData, amount, category);
+  const description = await buildLunchExpenseDescription(siteId, formData, amount, category);
 
   const recordDate = new Date(date);
   await assertDateNotMonthlyLocked(siteId, recordDate, 'finance');

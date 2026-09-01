@@ -1,15 +1,16 @@
-import Link from 'next/link';
-import { ArrowLeft, ChevronDown, FileBarChart, Lock, Unlock, Send } from 'lucide-react';
+import { ChevronDown, FileBarChart, Lock, Unlock, Send } from 'lucide-react';
 import { ExcelDownloadButton, type ExcelSheet } from '@/components/ExcelDownloadButton';
+import { BackLink } from '@/components/BackLink';
 import { getSiteConfig } from '@/config/sites';
 import { prisma } from '@/lib/prisma';
 import {
   QUICK_AUTO_DRIVER_NOTE,
   buildLunchReconciliation,
-  getQuickMealSourceLabels,
   isQuickElderTransportTrip,
   stripQuickSystemMarkers,
 } from '@/lib/quick-registration';
+import { buildReconciliationMealSourceLabels } from '@/lib/meal-vendors';
+import { buildMonthlyLunchSummary, type MonthlyLunchSummary } from '@/lib/lunch-summary';
 import {
   BD03_TRANSPORT_UNIT_FEE,
   calculateBd03FullFareAmount,
@@ -295,7 +296,6 @@ export default async function FeesPage({
   const defaultMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
   const month = sp.month || defaultMonth;
   const siteName = getSiteConfig(siteId)?.name || '樂智據點';
-  const mealSourceLabels = getQuickMealSourceLabels(siteId);
   const period = periodFromMonth(month);
   const dueDateInput = sp.dueDate || defaultMonthDate(month, 25);
   const graceDateInput = sp.graceDate || defaultMonthDate(month, 30);
@@ -306,7 +306,7 @@ export default async function FeesPage({
   const bankGraceDate = dateToBankText(graceDateInput);
   const { start, end } = getMonthRange(month);
 
-  const [currentUser, records, elders, driverTrips, monthlyLock] = await Promise.all([
+  const [currentUser, records, elders, driverTrips, monthlyLock, allMealVendors] = await Promise.all([
     requireUser(),
     prisma.financeRecord.findMany({
       where: { siteId, date: { gte: start, lt: end } },
@@ -334,7 +334,10 @@ export default async function FeesPage({
       select: { elderId: true, direction: true, notes: true },
     }),
     getActiveMonthlyLock(siteId, month),
+    // 含已停用廠商,確保舊資料的餐費核對仍能還原正確的廠商名稱。
+    prisma.mealVendor.findMany({ where: { siteId }, select: { id: true, name: true } }),
   ]);
+  const reconciliationMealSourceLabels = buildReconciliationMealSourceLabels(allMealVendors, siteId);
 
   const income = records
     .filter((r) => r.type === 'income')
@@ -394,11 +397,12 @@ export default async function FeesPage({
       date: record.date,
       description: record.description,
     })),
-    siteId
+    reconciliationMealSourceLabels
   );
   const lunchWarningCount = lunchReconciliationRows.filter(
     (row) => row.status === 'mismatch' || row.status === 'missingPettyCash'
   ).length;
+  const monthlyLunchSummary = buildMonthlyLunchSummary(incomeRecords, elders);
   const yuanta = buildYuantaChargeRows({
     records,
     elders,
@@ -442,13 +446,7 @@ export default async function FeesPage({
 
   return (
     <div className="max-w-5xl mx-auto p-4">
-      <Link
-        href={`/${siteId}`}
-        className="mb-4 inline-flex min-h-11 items-center gap-2 rounded-xl px-2 text-base font-medium text-gray-700 hover:text-gray-900 focus-visible:ring-2 focus-visible:ring-sky-500/30"
-      >
-        <ArrowLeft className="w-4 h-4" />
-        返回
-      </Link>
+      <BackLink href={`/${siteId}`} className="mb-4">返回</BackLink>
 
       <h1 className="mb-4 flex items-center gap-2 text-2xl font-bold text-gray-800">
         <FileBarChart className="w-5 h-5 text-indigo-600" />
@@ -583,6 +581,8 @@ export default async function FeesPage({
         <CategoryTable title="支出明細" items={expenseByCat} color="rose" />
       </div>
 
+      <MonthlyLunchSummaryCard summary={monthlyLunchSummary} />
+
       <div className="mt-4 rounded-xl bg-white p-4 shadow-sm">
         <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
           <div>
@@ -601,8 +601,8 @@ export default async function FeesPage({
         </div>
         {lunchReconciliationRows.length === 0 ? (
           <p className="text-base text-gray-500">
-            本月尚無快速登記餐點來源資料。請先在快速登記勾選用餐並選擇
-            {mealSourceLabels.vendorA}、{mealSourceLabels.vendorB}或據點自購。
+            本月尚無快速登記餐點來源資料。請先在「廠商管理」設定長餐／外餐廠商，
+            再到快速登記勾選用餐並選擇廠商或據點自購。
           </p>
         ) : (
           <div className="overflow-x-auto">
@@ -1083,6 +1083,70 @@ function FinanceSummaryCard({
                               </span>
                             </div>
                           </div>
+                        ))}
+                      </div>
+                    </details>
+                  ))}
+                </div>
+              </details>
+            ))}
+          </div>
+        )}
+      </div>
+    </details>
+  );
+}
+
+function MonthlyLunchSummaryCard({ summary }: { summary: MonthlyLunchSummary }) {
+  return (
+    <details className="group mt-4 overflow-hidden rounded-xl bg-white shadow-sm">
+      <summary className="cursor-pointer list-none p-4 hover:bg-gray-50">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <div className="text-base text-gray-500">本月便當總數</div>
+            <div className="text-2xl font-bold text-amber-700">{summary.total} 份</div>
+            <div className="mt-1 text-xs font-medium text-gray-400">
+              點一下依週次展開，可再展開每日長者／外傭便當明細
+            </div>
+          </div>
+          <ChevronDown className="mt-1 h-5 w-5 shrink-0 text-gray-400 transition-transform group-open:rotate-180" />
+        </div>
+      </summary>
+      <div className="border-t border-amber-100 bg-amber-50/40 p-3">
+        {summary.weeks.length === 0 ? (
+          <p className="text-sm text-gray-500">本月尚無快速登記便當資料。</p>
+        ) : (
+          <div className="space-y-2">
+            {summary.weeks.map((week) => (
+              <details key={week.week} className="group/week rounded-lg bg-white p-3">
+                <summary className="flex cursor-pointer list-none items-center justify-between">
+                  <span className="text-sm font-semibold text-gray-700">{week.weekLabel}</span>
+                  <span className="flex items-center gap-2 text-sm text-gray-500">
+                    {week.total} 份
+                    <ChevronDown className="h-4 w-4 text-gray-400 transition-transform group-open/week:rotate-180" />
+                  </span>
+                </summary>
+                <div className="mt-2 space-y-2 border-t border-gray-100 pt-2">
+                  {week.days.map((day) => (
+                    <details key={day.date} className="group/day rounded-lg bg-gray-50 px-3 py-2">
+                      <summary className="flex cursor-pointer list-none items-center justify-between">
+                        <span className="text-sm text-gray-700">{formatMonthDay(day.date)}</span>
+                        <span className="flex items-center gap-2 text-sm text-gray-500">
+                          {day.total} 份
+                          <ChevronDown className="h-3.5 w-3.5 text-gray-400 transition-transform group-open/day:rotate-180" />
+                        </span>
+                      </summary>
+                      <div className="mt-2 flex flex-wrap gap-1.5 border-t border-gray-200 pt-2">
+                        {day.details.map((detail, index) => (
+                          <span
+                            key={`${detail.elderId}-${detail.mealType}-${index}`}
+                            className="rounded-full bg-white px-2 py-1 text-xs font-medium text-gray-700 shadow-sm"
+                          >
+                            {detail.elderName}
+                            <span className={detail.mealType === 'caregiver' ? 'ml-1 text-cyan-600' : 'ml-1 text-teal-600'}>
+                              （{detail.mealType === 'caregiver' ? '外傭餐' : '長者餐'}）
+                            </span>
+                          </span>
                         ))}
                       </div>
                     </details>

@@ -1,6 +1,6 @@
-import Link from 'next/link';
-import { ArrowLeft, BarChart3, Search, Sparkles, Table2 } from 'lucide-react';
+import { BarChart3, Search, Sparkles, Table2 } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
+import { BackLink } from '@/components/BackLink';
 import { getQuickParticipantStatus } from '@/lib/quick-registration';
 import { getMonthRange } from '@/lib/utils';
 
@@ -191,13 +191,7 @@ export default async function ParticipationReportPage({
 
   return (
     <div className="mx-auto max-w-6xl p-4">
-      <Link
-        href={`/${siteId}`}
-        className="mb-4 inline-flex items-center gap-1 text-sm text-gray-700 hover:text-gray-900 focus-visible:ring-2 focus-visible:ring-sky-500/30"
-      >
-        <ArrowLeft className="h-4 w-4" />
-        返回
-      </Link>
+      <BackLink href={`/${siteId}`} className="mb-4">返回</BackLink>
 
       <div className="mb-4 rounded-2xl bg-gradient-to-r from-indigo-600 to-sky-600 p-5 text-white shadow-sm">
         <div className="flex items-center gap-2 text-sm opacity-90">

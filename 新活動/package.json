@@ -25,7 +25,8 @@
     "db:push": "prisma db push",
     "db:seed": "tsx prisma/seed.ts",
     "db:studio": "prisma studio",
-    "import:elder-rosters": "tsx scripts/import-elder-rosters.ts"
+    "import:elder-rosters": "tsx scripts/import-elder-rosters.ts",
+    "migrate:activity-photos": "tsx scripts/migrate-activity-photos.ts"
   },
   "dependencies": {
     "@prisma/client": "^6.19.3",

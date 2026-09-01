@@ -1,7 +1,15 @@
-import Link from 'next/link';
-import { ArrowLeft, Clock, MessageSquare, Send, Trash2, UserCheck, X } from 'lucide-react';
+import { Clock, KeyRound, MessageSquare, RefreshCw, Send, Trash2, UserCheck, X } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
-import { createLineBinding, deleteLineBinding, dismissPendingRegistration, linkPendingRegistration, testLineBinding } from './actions';
+import { buildElderLabelMap } from '@/lib/elder-display';
+import { BackLink } from '@/components/BackLink';
+import {
+  createLineBinding,
+  deleteLineBinding,
+  dismissPendingRegistration,
+  linkPendingRegistration,
+  regenerateElderBindingCode,
+  testLineBinding,
+} from './actions';
 
 export default async function LineSettingsPage({
   params,
@@ -15,7 +23,7 @@ export default async function LineSettingsPage({
   const [elders, bindings, pendingList] = await Promise.all([
     prisma.elder.findMany({
       where: { siteId, isActive: true },
-      select: { id: true, name: true },
+      select: { id: true, name: true, lineBindingCode: true, caseNumber: true, birthDate: true },
       orderBy: { name: 'asc' },
     }),
     prisma.lineBinding.findMany({
@@ -29,20 +37,26 @@ export default async function LineSettingsPage({
     }),
   ]);
 
+  // 同名長者在下拉選單中選錯，會把健康通知綁到別人的家屬，因此重複姓名要加上可辨識資訊。
+  const elderLabels = buildElderLabelMap(elders);
+  const boundCountByElderId = new Map<string, number>();
+  for (const binding of bindings) {
+    boundCountByElderId.set(binding.elderId, (boundCountByElderId.get(binding.elderId) ?? 0) + 1);
+  }
+
   async function addAction(formData: FormData) {
     'use server';
     await createLineBinding(siteId, formData);
   }
 
+  async function generateCodeAction(formData: FormData) {
+    'use server';
+    await regenerateElderBindingCode(siteId, formData);
+  }
+
   return (
     <div className="max-w-2xl mx-auto p-4">
-      <Link
-        href={`/${siteId}`}
-        className="mb-4 inline-flex items-center gap-1 text-sm text-gray-700 hover:text-gray-900 focus-visible:ring-2 focus-visible:ring-sky-500/30"
-      >
-        <ArrowLeft className="w-4 h-4" />
-        返回
-      </Link>
+      <BackLink href={`/${siteId}`} className="mb-4">返回</BackLink>
 
       <h1 className="text-xl font-bold text-gray-800 mb-4 flex items-center gap-2">
         <MessageSquare className="w-5 h-5 text-green-500" />
@@ -59,6 +73,65 @@ export default async function LineSettingsPage({
           {getLineTestErrorMessage(sp.reason)}
         </div>
       )}
+
+      {/* ── 長者綁定碼與通知狀態 ───────────────────────────────────── */}
+      <section className="mb-6">
+        <h2 className="text-sm font-semibold text-gray-700 mb-2 flex items-center gap-1">
+          <KeyRound className="w-4 h-4 text-green-600" />
+          長者綁定碼與通知狀態
+        </h2>
+        <p className="text-xs text-gray-500 mb-2">
+          產生綁定碼後告知家屬，請家屬在官方 LINE 帳號的對話框直接輸入 6 碼數字即可自動完成綁定，不需再由工作人員手動連結。
+        </p>
+        <div className="bg-white rounded-xl shadow-sm divide-y">
+          {elders.length === 0 ? (
+            <p className="p-8 text-center text-sm text-gray-500">尚無長者</p>
+          ) : (
+            elders.map((elder) => {
+              const boundCount = boundCountByElderId.get(elder.id) ?? 0;
+              return (
+                <div key={elder.id} className="flex items-center justify-between gap-3 p-3">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-medium text-gray-800">
+                        {elderLabels.get(elder.id) ?? elder.name}
+                      </span>
+                      {boundCount > 0 ? (
+                        <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700">
+                          已綁定 {boundCount} 位家屬
+                        </span>
+                      ) : (
+                        <span className="rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-500">
+                          尚未綁定
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-1 text-sm">
+                      {elder.lineBindingCode ? (
+                        <span className="font-mono text-base font-bold tracking-widest text-green-700">
+                          {elder.lineBindingCode}
+                        </span>
+                      ) : (
+                        <span className="text-xs text-gray-400">尚未產生綁定碼</span>
+                      )}
+                    </div>
+                  </div>
+                  <form action={generateCodeAction} className="shrink-0">
+                    <input type="hidden" name="elderId" value={elder.id} />
+                    <button
+                      type="submit"
+                      className="inline-flex items-center gap-1 rounded-lg border border-green-200 px-2 py-1.5 text-xs font-medium text-green-700 hover:bg-green-50"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      {elder.lineBindingCode ? '重新產生' : '產生綁定碼'}
+                    </button>
+                  </form>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </section>
 
       {/* ── 待確認家屬登記 ─────────────────────────────────────────── */}
       {pendingList.length > 0 && (
@@ -115,7 +188,7 @@ export default async function LineSettingsPage({
                   >
                     <option value="" disabled>選擇對應長者…</option>
                     {elders.map((e) => (
-                      <option key={e.id} value={e.id}>{e.name}</option>
+                      <option key={e.id} value={e.id}>{elderLabels.get(e.id) ?? e.name}</option>
                     ))}
                   </select>
                   {p.elderNameHint && (
@@ -185,7 +258,7 @@ export default async function LineSettingsPage({
           </option>
           {elders.map((e) => (
             <option key={e.id} value={e.id}>
-              {e.name}
+              {elderLabels.get(e.id) ?? e.name}
             </option>
           ))}
         </select>

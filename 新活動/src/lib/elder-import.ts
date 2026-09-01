@@ -280,3 +280,62 @@ export function parseImportPayload(payload: string) {
     } satisfies ElderImportRow;
   });
 }
+
+export type ElderMatchCandidate = {
+  id: string;
+  name: string;
+  caseNumber: string | null;
+  birthDate: Date | string | null;
+};
+
+export type ElderMatchResolution =
+  | { kind: 'create' }
+  | { kind: 'update'; elderId: string; matchedBy: 'caseNumber' | 'nameBirthDate' | 'name' }
+  | { kind: 'ambiguous'; candidateIds: string[] };
+
+function sameDay(left: Date | string | null, right: Date | string | null) {
+  if (!left || !right) return false;
+  const leftText = typeof left === 'string' ? left.slice(0, 10) : left.toISOString().slice(0, 10);
+  const rightText = typeof right === 'string' ? right.slice(0, 10) : right.toISOString().slice(0, 10);
+  return leftText === rightText;
+}
+
+/**
+ * 決定清冊列要對應到哪位長者。
+ * 同名長者是實務常態，因此只在能唯一確認時才更新；無法確認就回報 ambiguous 交人工處理，
+ * 絕不「取第一筆」以免把資料寫到同名的另一個人身上。
+ */
+export function resolveElderMatch(
+  row: Pick<ElderImportRow, 'name' | 'caseNumber' | 'birthDate'>,
+  candidates: ElderMatchCandidate[]
+): ElderMatchResolution {
+  if (row.caseNumber) {
+    const byCaseNumber = candidates.filter((candidate) => candidate.caseNumber === row.caseNumber);
+    if (byCaseNumber.length === 1) {
+      return { kind: 'update', elderId: byCaseNumber[0].id, matchedBy: 'caseNumber' };
+    }
+    if (byCaseNumber.length > 1) {
+      return { kind: 'ambiguous', candidateIds: byCaseNumber.map((candidate) => candidate.id) };
+    }
+  }
+
+  const sameName = candidates.filter((candidate) => candidate.name === row.name);
+  if (sameName.length === 0) return { kind: 'create' };
+
+  if (row.birthDate) {
+    const byBirthDate = sameName.filter((candidate) => sameDay(candidate.birthDate, row.birthDate));
+    if (byBirthDate.length === 1) {
+      return { kind: 'update', elderId: byBirthDate[0].id, matchedBy: 'nameBirthDate' };
+    }
+    if (byBirthDate.length > 1) {
+      return { kind: 'ambiguous', candidateIds: byBirthDate.map((candidate) => candidate.id) };
+    }
+    // 同名但生日都對不上：可能是新的同名長者，建立新資料比覆蓋既有資料安全。
+    return { kind: 'create' };
+  }
+
+  if (sameName.length === 1) {
+    return { kind: 'update', elderId: sameName[0].id, matchedBy: 'name' };
+  }
+  return { kind: 'ambiguous', candidateIds: sameName.map((candidate) => candidate.id) };
+}

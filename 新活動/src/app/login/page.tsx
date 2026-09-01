@@ -2,7 +2,7 @@
 
 import { useState, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { LogIn, Loader2 } from 'lucide-react';
+import { Eye, EyeOff, LogIn, Loader2 } from 'lucide-react';
 
 function LoginForm() {
   const router = useRouter();
@@ -11,11 +11,13 @@ function LoginForm() {
 
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [otp, setOtp] = useState('');
   const [needsOtp, setNeedsOtp] = useState(false);
   const [rememberDevice, setRememberDevice] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const loggedOut = searchParams.get('loggedOut') === '1';
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -89,18 +91,36 @@ function LoginForm() {
             >
               密碼
             </label>
-            <input
-              id="login-password"
-              name="password"
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              autoComplete="current-password"
-              required
-              className="w-full rounded-lg border border-gray-300 px-4 py-3 focus:border-sky-500 focus-visible:ring-2 focus-visible:ring-sky-500/30"
-              placeholder="輸入密碼…"
-            />
+            <div className="relative">
+              <input
+                id="login-password"
+                name="password"
+                type={showPassword ? 'text' : 'password'}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                autoComplete="current-password"
+                required
+                className="w-full rounded-lg border border-gray-300 py-3 pl-4 pr-12 focus:border-sky-500 focus-visible:ring-2 focus-visible:ring-sky-500/30"
+                placeholder="輸入密碼…"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((visible) => !visible)}
+                aria-label={showPassword ? '隱藏密碼' : '顯示密碼'}
+                aria-pressed={showPassword}
+                className="absolute inset-y-0 right-0 flex min-w-11 items-center justify-center rounded-r-lg text-gray-500 transition-colors hover:text-sky-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500/40"
+                title={showPassword ? '隱藏密碼' : '顯示密碼'}
+              >
+                {showPassword ? <EyeOff aria-hidden="true" className="h-5 w-5" /> : <Eye aria-hidden="true" className="h-5 w-5" />}
+              </button>
+            </div>
           </div>
+
+          {loggedOut ? (
+            <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-800">
+              已安全登出。
+            </p>
+          ) : null}
 
           <label className="flex items-start gap-3 rounded-lg border border-sky-100 bg-sky-50/70 px-4 py-3 text-sm text-gray-700">
             <input

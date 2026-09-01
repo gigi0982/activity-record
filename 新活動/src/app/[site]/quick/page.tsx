@@ -1,6 +1,6 @@
-import Link from 'next/link';
-import { ArrowLeft, CheckCircle2, Zap } from 'lucide-react';
+import { CheckCircle2, Zap } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
+import { BackLink } from '@/components/BackLink';
 import {
   AM_LABEL,
   PM_LABEL,
@@ -8,10 +8,10 @@ import {
   QUICK_AUTO_DRIVER_NOTE,
   buildQuickRegistrationRows,
   buildQuickSlotStatusMap,
-  getQuickMealSourceLabels,
   type QuickSlotStatus,
   isQuickElderTransportTrip,
 } from '@/lib/quick-registration';
+import { buildQuickMealSourceLabels } from '@/lib/meal-vendors';
 import { calculateBd03Usage, BD03_TRANSPORT_UNIT_FEE } from '@/lib/transport-billing';
 import { formatDate, getMonthRange, todayTW } from '@/lib/utils';
 import { SubmitButton } from '@/components/SubmitButton';
@@ -52,9 +52,8 @@ export default async function QuickPage({
   const queryDate = selectedDateValue || parseDateInput(selectedDate);
   if (!queryDate) throw new Error('日期格式錯誤');
   const monthRange = getMonthRange(selectedDate.slice(0, 7));
-  const mealSourceLabels = getQuickMealSourceLabels(siteId);
 
-  const [elders, activities, driverTrips, monthlyDriverTrips, autoFinanceRecords] = await Promise.all([
+  const [elders, activities, driverTrips, monthlyDriverTrips, autoFinanceRecords, mealVendors] = await Promise.all([
     prisma.elder.findMany({
       where: { siteId, isActive: true },
       select: {
@@ -97,7 +96,21 @@ export default async function QuickPage({
       },
       select: { description: true },
     }),
+    prisma.mealVendor.findMany({
+      where: { siteId, isActive: true },
+      select: { id: true, name: true, kind: true },
+      orderBy: { name: 'asc' },
+    }),
   ]);
+
+  const elderMealSourceLabels = buildQuickMealSourceLabels(
+    mealVendors.filter((vendor) => vendor.kind === 'elder'),
+    siteId
+  );
+  const caregiverMealSourceLabels = buildQuickMealSourceLabels(
+    mealVendors.filter((vendor) => vendor.kind === 'caregiver'),
+    siteId
+  );
 
   const amActivity =
     activities.find((activity) => activity.time === AM_LABEL && activity.createdBy === QUICK_AUTO_CREATED_BY) ??
@@ -149,13 +162,7 @@ export default async function QuickPage({
 
   return (
     <div className="safe-area-x mx-auto max-w-[1500px] py-2 pb-24">
-      <Link
-        href={`/${siteId}`}
-        className="mb-3 inline-flex items-center gap-1 text-sm text-gray-600 hover:text-gray-800"
-      >
-        <ArrowLeft className="w-4 h-4" />
-        返回
-      </Link>
+      <BackLink href={`/${siteId}`} className="mb-3">返回</BackLink>
 
       {sp.saved === '1' && (
         <div className="mb-3 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-base font-semibold text-emerald-700">
@@ -222,6 +229,9 @@ export default async function QuickPage({
               「實到」會更新活動參與者並可產生餐費、自費活動費、交通自付額、外傭費用與駕駛薪資；
               「欠卡」只帶入活動紀錄，不產生任何收費或車趟薪資。
             </p>
+            <p className="mt-2 font-medium">
+              狀態說明：「實到」與「欠卡」都算出席；「未到／待確認」不算出席，也不會出現在健康量測名單。
+            </p>
             <p className="mt-2">
               長者餐與外傭餐可分開選便當來源；若實際採購是不同店家或不同單價，請到支出登記拆成不同筆「便當餐費」。
             </p>
@@ -240,7 +250,12 @@ export default async function QuickPage({
           </div>
           <div className="min-h-[420px] overflow-auto max-h-[70dvh] lg:max-h-[calc(100dvh-250px)]">
             <div className="min-w-[1136px]">
-              <QuickRegistrationRows key={selectedDate} elders={quickRows} mealSourceLabels={mealSourceLabels} />
+              <QuickRegistrationRows
+                key={selectedDate}
+                elders={quickRows}
+                elderMealSourceLabels={elderMealSourceLabels}
+                caregiverMealSourceLabels={caregiverMealSourceLabels}
+              />
             </div>
           </div>
         </section>

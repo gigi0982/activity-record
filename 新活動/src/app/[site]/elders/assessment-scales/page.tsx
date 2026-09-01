@@ -289,7 +289,7 @@ export default async function ElderAssessmentScalesPage({
     <ElderTrackingPageShell
       siteId={siteId}
       title="據點評估"
-      description="集中查看定期追蹤資料與分析摘要；長者主檔負責收案資料，評估頁負責後續歷程。"
+      description="集中查看定期追蹤資料與分析摘要；每頁顯示 10 位長者，搜尋與篩選會涵蓋完整名單。"
       icon={FileSpreadsheet}
       count={elders.length}
     >

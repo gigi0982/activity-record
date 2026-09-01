@@ -1,5 +1,8 @@
 import Link from 'next/link';
+import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
+import { normalizePage } from '@/lib/pagination';
+import { Pagination } from '@/components/Pagination';
 import {
   normalizeAdlAssessmentRecords,
   normalizeCdrAssessmentRecords,
@@ -11,13 +14,89 @@ import {
   normalizeSignedDocumentRecords,
   SERVICE_APPLICATION_DOCUMENT_TYPE,
 } from '@/lib/elder-signed-documents';
-import { FileSpreadsheet, UserPlus, Users } from 'lucide-react';
+import { FileSpreadsheet, Search, SlidersHorizontal, UserPlus, Users } from 'lucide-react';
 import { ElderList, type ElderListItem } from './ElderList';
 
-export default async function EldersPage({ params }: { params: Promise<{ site: string }> }) {
+const PAGE_SIZE = 10;
+const SIGNED_TARGET_TYPES = [
+  'elder.service_application_signed_pdf',
+  'elder.service_application_photo_upload',
+  'elder.signed_document_upload',
+];
+const FILTERS = new Set([
+  'all', 'selfFunded', 'foreign', 'bd03', 'welfare', 'lineBound',
+  'customFee', 'familyMissing', 'signaturePending', 'signatureDone',
+]);
+
+export default async function EldersPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ site: string }>;
+  searchParams: Promise<{ q?: string; filter?: string; page?: string }>;
+}) {
   const { site: siteId } = await params;
+  const sp = await searchParams;
+  const query = String(sp.q || '').trim().slice(0, 100);
+  const filter = FILTERS.has(String(sp.filter)) ? String(sp.filter) : 'all';
+  const requestedPage = normalizePage(sp.page);
+  const and: Prisma.ElderWhereInput[] = [];
+
+  if (query) {
+    and.push({
+      OR: [
+        { name: { contains: query, mode: 'insensitive' } },
+        { caseNumber: { contains: query, mode: 'insensitive' } },
+        { gender: { contains: query, mode: 'insensitive' } },
+        { welfareStatus: { contains: query, mode: 'insensitive' } },
+        { caseSource: { contains: query, mode: 'insensitive' } },
+        { followUpHospital: { contains: query, mode: 'insensitive' } },
+        { emergencyContact: { path: ['name'], string_contains: query, mode: 'insensitive' } },
+        { emergencyContact: { path: ['phone'], string_contains: query, mode: 'insensitive' } },
+        { staticInterests: { has: query } },
+        { dynamicInterests: { has: query } },
+      ],
+    });
+  }
+
+  if (filter === 'selfFunded') and.push({ isSelfFunded: true });
+  if (filter === 'foreign') and.push({ isForeign: true });
+  if (filter === 'bd03') and.push({ bd03Quota: { not: null } });
+  if (filter === 'welfare') and.push({ welfareStatus: { not: null } });
+  if (filter === 'lineBound') and.push({ lineBindings: { some: { isActive: true } } });
+  if (filter === 'customFee') {
+    and.push({ feeOverrides: { not: Prisma.AnyNull } }, { NOT: { feeOverrides: { equals: {} } } });
+  }
+  if (filter === 'familyMissing') {
+    and.push({
+      OR: [
+        { emergencyContact: { equals: Prisma.AnyNull } },
+        { emergencyContact: { path: ['name'], equals: Prisma.AnyNull } },
+        { emergencyContact: { path: ['name'], equals: '' } },
+      ],
+    });
+  }
+
+  if (filter === 'signaturePending' || filter === 'signatureDone') {
+    const signedRows = await prisma.auditLog.findMany({
+      where: { siteId, targetType: { in: SIGNED_TARGET_TYPES }, targetId: { not: null } },
+      select: { targetId: true },
+      distinct: ['targetId'],
+    });
+    const signedIds = signedRows.flatMap((row) => row.targetId ? [row.targetId] : []);
+    and.push({ id: filter === 'signatureDone' ? { in: signedIds } : { notIn: signedIds } });
+  }
+
+  const where: Prisma.ElderWhereInput = {
+    siteId,
+    isActive: true,
+    ...(and.length > 0 ? { AND: and } : {}),
+  };
+  const total = await prisma.elder.count({ where });
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const page = Math.min(requestedPage, totalPages);
   const elders = await prisma.elder.findMany({
-    where: { siteId, isActive: true },
+    where,
       select: {
         id: true,
         name: true,
@@ -48,6 +127,8 @@ export default async function EldersPage({ params }: { params: Promise<{ site: s
         },
       },
       orderBy: { name: 'asc' },
+      skip: (page - 1) * PAGE_SIZE,
+      take: PAGE_SIZE,
     });
   const currentYear = new Date().getFullYear();
   const elderIds = elders.map((elder) => elder.id);
@@ -57,11 +138,7 @@ export default async function EldersPage({ params }: { params: Promise<{ site: s
           where: {
             siteId,
             targetType: {
-              in: [
-                'elder.service_application_signed_pdf',
-                'elder.service_application_photo_upload',
-                'elder.signed_document_upload',
-              ],
+              in: SIGNED_TARGET_TYPES,
             },
             targetId: { in: elderIds },
           },
@@ -182,16 +259,65 @@ export default async function EldersPage({ params }: { params: Promise<{ site: s
         </p>
       </div>
 
+      <form className="mb-4 grid gap-2 rounded-xl border border-gray-100 bg-white p-3 shadow-sm md:grid-cols-[1fr_auto_auto]">
+        <label className="relative block">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+          <input
+            type="search"
+            name="q"
+            defaultValue={query}
+            placeholder="搜尋姓名、編號、身份、興趣或家屬聯絡..."
+            aria-label="搜尋長者"
+            className="min-h-11 w-full rounded-lg border border-gray-300 bg-white py-2 pl-9 pr-3 text-sm"
+          />
+        </label>
+        <label className="relative block min-w-[11rem]">
+          <SlidersHorizontal className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+          <select
+            name="filter"
+            defaultValue={filter}
+            aria-label="篩選長者"
+            className="min-h-11 w-full rounded-lg border border-gray-300 bg-white py-2 pl-9 pr-3 text-sm"
+          >
+            <option value="all">全部長者</option>
+            <option value="bd03">已設定 BD03</option>
+            <option value="welfare">已設定身份別</option>
+            <option value="selfFunded">自費長者</option>
+            <option value="foreign">外籍照顧者</option>
+            <option value="lineBound">已綁定 LINE</option>
+            <option value="customFee">有個別費率</option>
+            <option value="familyMissing">未填緊急聯絡人</option>
+            <option value="signaturePending">待家屬簽名</option>
+            <option value="signatureDone">已完成簽名 PDF</option>
+          </select>
+        </label>
+        <button type="submit" className="min-h-11 rounded-lg border bg-white px-4 py-2 text-sm hover:bg-gray-50">
+          查詢
+        </button>
+      </form>
+
       {elders.length === 0 ? (
         <div className="bg-white rounded-xl p-12 text-center shadow-sm">
           <Users className="w-12 h-12 text-gray-300 mx-auto mb-3" />
-          <p className="text-gray-500 text-sm">尚無長者資料</p>
+          <p className="text-gray-500 text-sm">
+            {query || filter !== 'all' ? '找不到符合條件的長者' : '尚無長者資料'}
+          </p>
         </div>
       ) : (
         <ElderList siteId={siteId} elders={elderItems} />
       )}
 
-      <p className="text-center text-xs text-gray-400 mt-6">共 {elders.length} 位長者</p>
+      {total > 0 ? (
+        <p className="mt-6 text-center text-xs text-gray-500">
+          顯示第 {(page - 1) * PAGE_SIZE + 1}–{Math.min(page * PAGE_SIZE, total)} 位，共 {total} 位長者
+        </p>
+      ) : null}
+      <Pagination
+        pathname={`/${siteId}/elders`}
+        params={{ ...(query ? { q: query } : {}), ...(filter !== 'all' ? { filter } : {}) }}
+        page={page}
+        totalPages={totalPages}
+      />
     </div>
   );
 }

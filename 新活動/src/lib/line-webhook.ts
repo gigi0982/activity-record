@@ -2,6 +2,7 @@ import { createHmac, timingSafeEqual } from 'crypto';
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { parseLineReceiptText } from '@/lib/line-receipt-draft';
+import { parseLineBindingCodeInput } from '@/lib/line-binding-code';
 
 export type LineWebhookPurpose = 'family' | 'accounting';
 
@@ -462,6 +463,66 @@ async function replyMessage(replyToken: string, messages: unknown[], accessToken
   });
 }
 
+async function handleElderBindingCode(
+  code: string,
+  userId: string,
+  replyToken: string,
+  config: LineChannelConfig
+) {
+  const elder = await prisma.elder.findUnique({
+    where: { lineBindingCode: code },
+    select: { id: true, siteId: true, name: true, isActive: true },
+  });
+
+  if (!elder || !elder.isActive) {
+    await replyMessage(replyToken, [{
+      type: 'text',
+      text: `❌ 綁定碼「${code}」不正確，請確認後重新輸入，或聯繫工作人員取得正確的綁定碼。`,
+    }], config.accessToken);
+    return;
+  }
+
+  const existingBinding = await prisma.lineBinding.findFirst({
+    where: { elderId: elder.id, lineUserId: userId },
+  });
+
+  if (existingBinding?.isActive) {
+    await replyMessage(replyToken, [{
+      type: 'text',
+      text: `您已經綁定過「${elder.name}」的健康通知服務囉！如需調整通知項目，請聯繫工作人員。`,
+    }], config.accessToken);
+    return;
+  }
+
+  const displayName = await getLineDisplayName(userId, config.accessToken);
+  if (existingBinding) {
+    await prisma.lineBinding.update({
+      where: { id: existingBinding.id },
+      data: { isActive: true, displayName },
+    });
+  } else {
+    await prisma.lineBinding.create({
+      data: {
+        siteId: elder.siteId,
+        elderId: elder.id,
+        lineUserId: userId,
+        displayName,
+        notifyHealth: true,
+        notifyActivity: false,
+      },
+    });
+  }
+  await prisma.pendingFamilyRegistration.updateMany({
+    where: { lineUserId: userId, isLinked: false },
+    data: { isLinked: true },
+  });
+
+  await replyMessage(replyToken, [{
+    type: 'text',
+    text: `✅ 綁定成功！\n\n您已可收到「${elder.name}」的健康異常通知。\n\n如需調整通知項目，請聯繫工作人員。`,
+  }], config.accessToken);
+}
+
 async function handleFamilyEvent(event: Record<string, unknown>, config: LineChannelConfig) {
   if (event.type === 'follow') {
     const userId = (event.source as Record<string, string>)?.userId;
@@ -487,6 +548,12 @@ async function handleFamilyEvent(event: Record<string, unknown>, config: LineCha
 
   const text = (msg.text ?? '').trim().toLowerCase();
   const rawText = (msg.text ?? '').trim();
+
+  const bindingCode = parseLineBindingCodeInput(rawText);
+  if (bindingCode && userId) {
+    await handleElderBindingCode(bindingCode, userId, replyToken, config);
+    return;
+  }
 
   if (rawText.startsWith('【家屬登記】') && userId) {
     const displayName = await getLineDisplayName(userId, config.accessToken);

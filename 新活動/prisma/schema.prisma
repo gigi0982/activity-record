@@ -48,6 +48,9 @@ model Site {
   npiqAssessments        ElderNpiqAssessment[]
   diagnosisCertificates  ElderDiagnosisCertificate[]
   notices                SiteNotice[]
+  reminderDismissals     ReminderDismissal[]
+  mealVendors            MealVendor[]
+  bd03Allocations        ElderBd03Allocation[]
 
   @@map("sites")
 }
@@ -60,23 +63,24 @@ enum UserRole {
 }
 
 model User {
-  id           String   @id @default(uuid()) @db.Uuid
-  name         String   @unique
-  role         UserRole
-  siteId       String   @map("site_id")
-  passwordHash String   @map("password_hash")
-  isActive     Boolean  @default(true) @map("is_active")
-  failedLoginCount Int   @default(0) @map("failed_login_count")
-  lockedUntil  DateTime? @map("locked_until")
-  twoFactorEnabled Boolean @default(false) @map("two_factor_enabled")
-  twoFactorSecret String? @map("two_factor_secret")
+  id                   String    @id @default(uuid()) @db.Uuid
+  name                 String    @unique
+  role                 UserRole
+  siteId               String    @map("site_id")
+  passwordHash         String    @map("password_hash")
+  isActive             Boolean   @default(true) @map("is_active")
+  failedLoginCount     Int       @default(0) @map("failed_login_count")
+  lockedUntil          DateTime? @map("locked_until")
+  twoFactorEnabled     Boolean   @default(false) @map("two_factor_enabled")
+  twoFactorSecret      String?   @map("two_factor_secret")
   twoFactorConfirmedAt DateTime? @map("two_factor_confirmed_at")
-  lastLoginAt  DateTime? @map("last_login_at")
-  createdAt    DateTime @default(now()) @map("created_at")
-  updatedAt    DateTime @updatedAt @map("updated_at")
+  lastLoginAt          DateTime? @map("last_login_at")
+  createdAt            DateTime  @default(now()) @map("created_at")
+  updatedAt            DateTime  @updatedAt @map("updated_at")
 
-  site Site @relation(fields: [siteId], references: [id])
-  auditLogs AuditLog[]
+  site               Site                @relation(fields: [siteId], references: [id])
+  auditLogs          AuditLog[]
+  reminderDismissals ReminderDismissal[]
 
   @@index([siteId])
   @@index([lockedUntil])
@@ -90,19 +94,19 @@ enum AuditLogSeverity {
 }
 
 model AuditLog {
-  id          String   @id @default(uuid()) @db.Uuid
-  siteId      String?  @map("site_id")
-  userId      String?  @map("user_id") @db.Uuid
-  userName    String?  @map("user_name")
-  userRole    String?  @map("user_role")
-  action      String
-  targetType  String?  @map("target_type")
-  targetId    String?  @map("target_id")
-  ipAddress   String?  @map("ip_address")
-  userAgent   String?  @map("user_agent")
-  metadata    Json?
-  severity    AuditLogSeverity @default(info)
-  createdAt   DateTime @default(now()) @map("created_at")
+  id         String           @id @default(uuid()) @db.Uuid
+  siteId     String?          @map("site_id")
+  userId     String?          @map("user_id") @db.Uuid
+  userName   String?          @map("user_name")
+  userRole   String?          @map("user_role")
+  action     String
+  targetType String?          @map("target_type")
+  targetId   String?          @map("target_id")
+  ipAddress  String?          @map("ip_address")
+  userAgent  String?          @map("user_agent")
+  metadata   Json?
+  severity   AuditLogSeverity @default(info)
+  createdAt  DateTime         @default(now()) @map("created_at")
 
   site Site? @relation(fields: [siteId], references: [id])
   user User? @relation(fields: [userId], references: [id])
@@ -115,15 +119,15 @@ model AuditLog {
 }
 
 model LoginAttempt {
-  id          String   @id @default(uuid()) @db.Uuid
-  name        String?
-  ipAddress   String?  @map("ip_address")
-  success     Boolean
-  failureReason String? @map("failure_reason")
-  rateLimited Boolean @default(false) @map("rate_limited")
-  locked      Boolean @default(false)
-  userAgent   String? @map("user_agent")
-  createdAt   DateTime @default(now()) @map("created_at")
+  id            String   @id @default(uuid()) @db.Uuid
+  name          String?
+  ipAddress     String?  @map("ip_address")
+  success       Boolean
+  failureReason String?  @map("failure_reason")
+  rateLimited   Boolean  @default(false) @map("rate_limited")
+  locked        Boolean  @default(false)
+  userAgent     String?  @map("user_agent")
+  createdAt     DateTime @default(now()) @map("created_at")
 
   @@index([name, createdAt])
   @@index([ipAddress, createdAt])
@@ -135,52 +139,54 @@ model LoginAttempt {
 // ============================================================
 
 model Elder {
-  id               String    @id @default(uuid()) @db.Uuid
-  siteId           String    @map("site_id")
-  name             String
-  gender           String?
-  birthDate        DateTime? @map("birth_date") @db.Date
-  caseNumber       String?   @map("case_number")
-  intakeDate       DateTime? @map("intake_date") @db.Date
-  closureDate      DateTime? @map("closure_date") @db.Date
-  closureReason    String?   @map("closure_reason")
-  closureNotes     String?   @map("closure_notes")
-  diagnosisDate    DateTime? @map("diagnosis_date") @db.Date
-  bankPaymentCode  String?   @map("bank_payment_code")
-  paymentAddress   String?   @map("payment_address")
-  cdrLevel         String?   @map("cdr_level")
-  cmsLevel         String?   @map("cms_level")
-  siteAssessment   SiteAssessmentGrade? @map("site_assessment")
-  caseSource       String?   @map("case_source")
-  followUpHospital String?   @map("follow_up_hospital")
-  bd03Quota        Decimal?  @map("bd03_quota") @db.Decimal(10, 2)
-  welfareStatus    String?   @map("welfare_status")
-  staticInterests  String[]  @default([]) @map("static_interests")
-  dynamicInterests String[]  @default([]) @map("dynamic_interests")
-  emergencyContact Json?     @map("emergency_contact")
-  careVisitRecords Json?     @map("care_visit_records")
-  satisfactionSurveys Json?  @map("satisfaction_surveys")
-  caregiverBurdenScales Json? @map("caregiver_burden_scales")
-  cdrAssessmentRecords Json? @map("cdr_assessment_records")
-  siteAssessmentRecords Json? @map("site_assessment_records")
-  adlAssessmentRecords Json? @map("adl_assessment_records")
-  iadlAssessmentRecords Json? @map("iadl_assessment_records")
-  feeOverrides     Json?     @map("fee_overrides")
-  isLivingAlone    Boolean   @default(false) @map("is_living_alone")
-  isSelfFunded     Boolean   @default(false) @map("is_self_funded")
-  isForeign        Boolean   @default(false) @map("is_foreign")
-  isActive         Boolean   @default(true) @map("is_active")
-  notes            String?
-  createdAt        DateTime  @default(now()) @map("created_at")
-  updatedAt        DateTime  @updatedAt @map("updated_at")
+  id                    String               @id @default(uuid()) @db.Uuid
+  siteId                String               @map("site_id")
+  name                  String
+  gender                String?
+  birthDate             DateTime?            @map("birth_date") @db.Date
+  caseNumber            String?              @map("case_number")
+  intakeDate            DateTime?            @map("intake_date") @db.Date
+  closureDate           DateTime?            @map("closure_date") @db.Date
+  closureReason         String?              @map("closure_reason")
+  closureNotes          String?              @map("closure_notes")
+  diagnosisDate         DateTime?            @map("diagnosis_date") @db.Date
+  bankPaymentCode       String?              @map("bank_payment_code")
+  paymentAddress        String?              @map("payment_address")
+  cdrLevel              String?              @map("cdr_level")
+  cmsLevel              String?              @map("cms_level")
+  siteAssessment        SiteAssessmentGrade? @map("site_assessment")
+  caseSource            String?              @map("case_source")
+  followUpHospital      String?              @map("follow_up_hospital")
+  bd03Quota             Decimal?             @map("bd03_quota") @db.Decimal(10, 2)
+  welfareStatus         String?              @map("welfare_status")
+  staticInterests       String[]             @default([]) @map("static_interests")
+  dynamicInterests      String[]             @default([]) @map("dynamic_interests")
+  emergencyContact      Json?                @map("emergency_contact")
+  careVisitRecords      Json?                @map("care_visit_records")
+  satisfactionSurveys   Json?                @map("satisfaction_surveys")
+  caregiverBurdenScales Json?                @map("caregiver_burden_scales")
+  cdrAssessmentRecords  Json?                @map("cdr_assessment_records")
+  siteAssessmentRecords Json?                @map("site_assessment_records")
+  adlAssessmentRecords  Json?                @map("adl_assessment_records")
+  iadlAssessmentRecords Json?                @map("iadl_assessment_records")
+  feeOverrides          Json?                @map("fee_overrides")
+  isLivingAlone         Boolean              @default(false) @map("is_living_alone")
+  isSelfFunded          Boolean              @default(false) @map("is_self_funded")
+  isForeign             Boolean              @default(false) @map("is_foreign")
+  isActive              Boolean              @default(true) @map("is_active")
+  notes                 String?
+  lineBindingCode       String?              @unique @map("line_binding_code")
+  createdAt             DateTime             @default(now()) @map("created_at")
+  updatedAt             DateTime             @updatedAt @map("updated_at")
 
-  site          Site                  @relation(fields: [siteId], references: [id])
-  participants  ActivityParticipant[]
-  healthRecords HealthRecord[]
-  driverTrips   DriverTrip[]
-  lineBindings  LineBinding[]
-  npiqAssessments ElderNpiqAssessment[]
+  site                  Site                        @relation(fields: [siteId], references: [id])
+  participants          ActivityParticipant[]
+  healthRecords         HealthRecord[]
+  driverTrips           DriverTrip[]
+  lineBindings          LineBinding[]
+  npiqAssessments       ElderNpiqAssessment[]
   diagnosisCertificates ElderDiagnosisCertificate[]
+  bd03Allocations       ElderBd03Allocation[]
 
   @@index([siteId, isActive])
   @@index([siteId, isActive, name])
@@ -209,6 +215,30 @@ model ElderNpiqAssessment {
   @@index([siteId, assessedAt])
   @@index([elderId, assessedAt])
   @@map("elder_npiq_assessments")
+}
+
+// 衛福部 LCMS 額度分配(QP-LISTQP110)匯入紀錄：保留每個分配年月、每種額度類型的金額。
+// yyymm 存民國年月(例：11507 = 115年07月)，與衛福部畫面一致方便核對。
+model ElderBd03Allocation {
+  id         String   @id @default(uuid()) @db.Uuid
+  siteId     String   @map("site_id")
+  elderId    String   @map("elder_id") @db.Uuid
+  yyymm      Int
+  quotaType  String   @map("quota_type")
+  price      Decimal  @db.Decimal(10, 2)
+  caseNo     String?  @map("case_no")
+  caseStatus String?  @map("case_status")
+  importedBy String?  @map("imported_by")
+  importedAt DateTime @default(now()) @map("imported_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  site  Site  @relation(fields: [siteId], references: [id])
+  elder Elder @relation(fields: [elderId], references: [id], onDelete: Cascade)
+
+  @@unique([elderId, yyymm, quotaType])
+  @@index([siteId, yyymm])
+  @@index([elderId, yyymm])
+  @@map("elder_bd03_allocations")
 }
 
 model ElderDiagnosisCertificate {
@@ -243,6 +273,23 @@ model SiteNotice {
   @@index([siteId, isActive])
   @@index([siteId, expiresAt])
   @@map("site_notices")
+}
+
+model ReminderDismissal {
+  id             String    @id @default(uuid()) @db.Uuid
+  siteId         String    @map("site_id")
+  userId         String    @map("user_id") @db.Uuid
+  reminderKey    String    @map("reminder_key")
+  dismissedUntil DateTime? @map("dismissed_until")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  site Site @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, siteId, reminderKey])
+  @@index([siteId, userId, dismissedUntil])
+  @@map("reminder_dismissals")
 }
 
 // ============================================================
@@ -309,6 +356,27 @@ model Topic {
   @@map("topics")
 }
 
+enum MealVendorKind {
+  elder
+  caregiver
+}
+
+// 廠商名單：長餐(elder)＝長者餐點來源、外餐(caregiver)＝外傭餐點來源，各據點各自維護。
+model MealVendor {
+  id        String         @id @default(uuid()) @db.Uuid
+  siteId    String         @map("site_id")
+  kind      MealVendorKind
+  name      String
+  isActive  Boolean        @default(true) @map("is_active")
+  createdAt DateTime       @default(now()) @map("created_at")
+
+  site Site @relation(fields: [siteId], references: [id])
+
+  @@unique([siteId, kind, name])
+  @@index([siteId, kind, isActive])
+  @@map("meal_vendors")
+}
+
 model Schedule {
   id        String   @id @default(uuid()) @db.Uuid
   siteId    String   @map("site_id")
@@ -341,6 +409,7 @@ model HealthRecord {
   pulse       Int?
   temperature Decimal? @db.Decimal(4, 1)
   weight      Decimal? @db.Decimal(5, 1)
+  height      Decimal? @db.Decimal(5, 1)
   bpStatus    String?  @map("bp_status")
   tempStatus  String?  @map("temp_status")
   notes       String?
@@ -378,13 +447,13 @@ model LineBinding {
 
 // 家屬加入 LINE bot 後自動建立待處理的 User ID 登記
 model PendingFamilyRegistration {
-  id                 String   @id @default(uuid()) @db.Uuid
-  lineUserId         String   @unique @map("line_user_id")
-  displayName        String?  @map("display_name")
-  elderNameHint      String?  @map("elder_name_hint")
-  isAwaitingElderName Boolean @default(false) @map("is_awaiting_elder_name")
-  isLinked           Boolean  @default(false) @map("is_linked")
-  receivedAt         DateTime @default(now()) @map("received_at")
+  id                  String   @id @default(uuid()) @db.Uuid
+  lineUserId          String   @unique @map("line_user_id")
+  displayName         String?  @map("display_name")
+  elderNameHint       String?  @map("elder_name_hint")
+  isAwaitingElderName Boolean  @default(false) @map("is_awaiting_elder_name")
+  isLinked            Boolean  @default(false) @map("is_linked")
+  receivedAt          DateTime @default(now()) @map("received_at")
 
   @@map("pending_family_registrations")
 }
@@ -522,7 +591,7 @@ model DriverWeeklyStatement {
   respondedAt  DateTime?                   @map("responded_at")
   detailSentAt DateTime?                   @map("detail_sent_at")
 
-  site      Site               @relation(fields: [siteId], references: [id])
+  site      Site                @relation(fields: [siteId], references: [id])
   recipient DriverLineRecipient @relation(fields: [recipientId], references: [id])
 
   @@index([siteId, weekStart])
@@ -577,7 +646,7 @@ model CaregiverBurdenSurvey {
   elderId     String    @map("elder_id") @db.Uuid
   elderName   String    @map("elder_name")
   token       String    @unique @default(cuid())
-  answers     Json?     // Array of 22 integers (0–4); null = not yet submitted
+  answers     Json? // Array of 22 integers (0–4); null = not yet submitted
   totalScore  Int?      @map("total_score")
   note        String?
   createdAt   DateTime  @default(now()) @map("created_at")

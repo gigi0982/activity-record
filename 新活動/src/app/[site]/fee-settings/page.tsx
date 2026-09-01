@@ -1,7 +1,7 @@
-import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { ArrowLeft, Settings } from 'lucide-react';
+import { Settings } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
+import { BackLink } from '@/components/BackLink';
 import { updateFeeRates } from './actions';
 
 export default async function FeeSettingsPage({
@@ -34,13 +34,7 @@ export default async function FeeSettingsPage({
 
   return (
     <div className="max-w-xl mx-auto p-4">
-      <Link
-        href={`/${siteId}`}
-        className="inline-flex items-center gap-1 text-gray-600 text-sm mb-4 hover:text-gray-800"
-      >
-        <ArrowLeft className="w-4 h-4" />
-        返回
-      </Link>
+      <BackLink href={`/${siteId}`} className="mb-4">返回</BackLink>
 
       <h1 className="text-xl font-bold text-gray-800 mb-4 flex items-center gap-2">
         <Settings className="w-5 h-5 text-gray-600" />

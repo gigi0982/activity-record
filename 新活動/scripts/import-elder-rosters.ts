@@ -3,7 +3,7 @@ import path from 'node:path';
 import { Prisma, PrismaClient } from '@prisma/client';
 import readXlsxFile from 'read-excel-file/node';
 import { SITES } from '../src/config/sites';
-import { parseElderSheets, type ElderImportRow } from '../src/lib/elder-import';
+import { parseElderSheets, resolveElderMatch, type ElderImportRow } from '../src/lib/elder-import';
 
 type SiteImportTarget = {
   siteId: keyof typeof SITES;
@@ -75,15 +75,13 @@ function findWorkbookForSite(files: string[], target: SiteImportTarget) {
   })[0];
 }
 
-async function findExistingElder(siteId: string, row: ElderImportRow) {
-  return prisma.elder.findFirst({
+// 撈出所有可能的同名/同編號長者，交由 resolveElderMatch 決定；
+// 不用 findFirst，避免同名時默默更新到錯的人身上。
+async function findElderCandidates(siteId: string, row: ElderImportRow) {
+  return prisma.elder.findMany({
     where: {
       siteId,
-      OR: [
-        ...(row.caseNumber ? [{ caseNumber: row.caseNumber }] : []),
-        ...(row.birthDate ? [{ name: row.name, birthDate: toDate(row.birthDate) }] : []),
-        ...(!row.caseNumber && !row.birthDate ? [{ name: row.name }] : []),
-      ],
+      OR: [...(row.caseNumber ? [{ caseNumber: row.caseNumber }] : []), { name: row.name }],
     },
   });
 }
@@ -139,9 +137,21 @@ async function importSiteWorkbook(siteId: string, filePath: string, dryRun: bool
   const parsed = parseElderSheets(sheets, siteId);
   let create = 0;
   let update = 0;
+  const ambiguous: string[] = [];
 
   for (const row of parsed.rows) {
-    const existing = await findExistingElder(siteId, row);
+    const candidates = await findElderCandidates(siteId, row);
+    const resolution = resolveElderMatch(row, candidates);
+
+    if (resolution.kind === 'ambiguous') {
+      ambiguous.push(`${row.name}${row.caseNumber ? `（${row.caseNumber}）` : ''}`);
+      continue;
+    }
+
+    const existing =
+      resolution.kind === 'update'
+        ? candidates.find((candidate) => candidate.id === resolution.elderId) ?? null
+        : null;
     if (existing) {
       update += 1;
     } else {
@@ -153,7 +163,7 @@ async function importSiteWorkbook(siteId: string, filePath: string, dryRun: bool
     }
   }
 
-  return { sheetName: parsed.sheetName, total: parsed.rows.length, create, update };
+  return { sheetName: parsed.sheetName, total: parsed.rows.length, create, update, ambiguous };
 }
 
 async function main() {
@@ -178,6 +188,12 @@ async function main() {
     console.log(
       `✓ ${site.name}：${file} / ${result.sheetName}，共 ${result.total} 筆，新增 ${result.create} 筆、更新 ${result.update} 筆`
     );
+    if (result.ambiguous.length > 0) {
+      console.warn(
+        `  ⚠️  ${result.ambiguous.length} 筆同名且無法唯一辨識，已略過未寫入：${result.ambiguous.join('、')}`
+      );
+      console.warn('     請於清冊補上個案編號或出生日期後重新匯入，避免更新到同名的另一位長者。');
+    }
   }
 
   if (missing > 0 && !options.allowMissing) {

@@ -27,9 +27,10 @@ import { MONTHLY_LOCK_SCOPES, canManageMonthlyLocks, formatMonthlyLockScopeLabel
 import { getActiveMonthlyLock } from '@/lib/monthly-lock-server';
 import { requireUser } from '@/lib/session';
 import { createFinance } from '../expense/actions';
+import { getVisibleIncomeCategories } from '@/lib/expense-visibility';
+import { IncomeForm, type IncomeFormState } from './IncomeForm';
 import { lockMonthlyData, requestMonthlyLockedChange, unlockMonthlyData } from './monthly-lock-actions';
 
-const INCOME_CATEGORIES = ['長照補助', '社會局', '自籌款', '家屬繳費', '其他收入'];
 const YUANTA_COMPANY = {
   name: '社團法人宜蘭縣長期照護及社會福祉推廣協會',
   address: '宜蘭縣三星鄉大隱村三星路一段548號',
@@ -422,9 +423,20 @@ export default async function FeesPage({
   });
   const yuantaCanDownload = yuanta.rows.length > 0 && yuantaErrors.length === 0 && yuanta.unassignedRecords.length === 0;
 
-  async function addIncomeAction(formData: FormData) {
+  async function addIncomeAction(
+    _prevState: IncomeFormState,
+    formData: FormData
+  ): Promise<IncomeFormState> {
     'use server';
-    await createFinance(siteId, formData);
+    try {
+      await createFinance(siteId, formData);
+      return { status: 'success', message: '收入已新增' };
+    } catch (error) {
+      return {
+        status: 'error',
+        message: error instanceof Error ? error.message : '新增失敗，請稍後再試',
+      };
+    }
   }
 
   async function lockAction(formData: FormData) {
@@ -443,6 +455,8 @@ export default async function FeesPage({
   }
 
   const canManageLock = canManageMonthlyLocks(currentUser.role);
+  // 只列出這個角色實際送得出去的分類，避免選了才被拒絕。
+  const visibleIncomeCategories = getVisibleIncomeCategories(currentUser.role);
 
   return (
     <div className="max-w-5xl mx-auto p-4">
@@ -525,56 +539,11 @@ export default async function FeesPage({
         requestChangeAction={requestChangeAction}
       />
 
-      <form action={addIncomeAction} className="mb-4 space-y-3 rounded-2xl bg-white p-5 shadow-sm">
-        <h2 className="text-lg font-semibold text-gray-800">新增收入</h2>
-        <input type="hidden" name="type" value="income" />
-        <div className="grid grid-cols-2 gap-3">
-          <select
-            name="category"
-            aria-label="收入分類"
-            required
-            defaultValue=""
-            className="min-h-11 rounded-xl border border-gray-300 bg-white px-3 py-2 text-base"
-          >
-            <option value="" disabled>
-              分類…
-            </option>
-            {INCOME_CATEGORIES.map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
-          </select>
-          <input
-            type="number"
-            name="amount"
-            aria-label="收入金額"
-            placeholder="金額…"
-            required
-            className="min-h-11 rounded-xl border border-gray-300 px-3 py-2 text-base"
-          />
-        </div>
-        <input
-          type="date"
-          name="date"
-          aria-label="收入日期"
-          required
-          defaultValue={`${month}-01`}
-          className="min-h-11 w-full rounded-xl border border-gray-300 px-3 py-2 text-base"
-        />
-        <input
-          name="description"
-          aria-label="收入備註"
-          placeholder="備註（選填）…"
-          className="min-h-11 w-full rounded-xl border border-gray-300 px-3 py-2 text-base"
-        />
-        <button
-          type="submit"
-          className="min-h-12 w-full rounded-xl bg-emerald-600 py-3 text-base font-semibold text-white hover:bg-emerald-700 focus-visible:ring-2 focus-visible:ring-emerald-500/40"
-        >
-          新增收入
-        </button>
-      </form>
+      <IncomeForm
+        action={addIncomeAction}
+        categories={visibleIncomeCategories}
+        defaultDate={`${month}-01`}
+      />
 
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
         <CategoryTable title="收入明細" items={incomeByCat} color="emerald" />

@@ -3378,3 +3378,101 @@ npm run migrate:activity-photos -- --limit 50    # 分批搬
 | 驗證 | tsc / lint 0 問題、140 測試全過、正式站健康 |
 
 還有一個同性質的項目沒動:**LINE 發票草稿的照片**(`LineReceiptDraft.imageDataUrl`,單張最大 3MB)。我這輪已把該頁改成分頁降低讀取量,但檔案本身仍在資料庫。同一套私有 bucket 機制可以直接沿用——要處理的話跟我說。
+
+**You:** 要處理
+
+**Claude:** 先盤查發票草稿照片的實際規模:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && cat > scan2-tmp.ts << 'EOF' import { PrismaClient } from '@prisma/client'; const prisma = new PrismaClient(); async funct`
+
+**Claude:** 只有 3 筆草稿且**都沒有照片**——同樣沒有東西需要搬移,這項工作純粹是預防未來再把 3MB 照片塞進資料庫。先看所有使用點:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && grep -rn "imageDataUrl" src --include="*.ts" --include="*.tsx" | grep -v "\.test\."`
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && sed -n '128,152p' src/lib/line-webhook.ts`
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && python3 - << 'PY' p='src/lib/line-webhook.ts' s=open(p).read() old=""" const imageDataUrl = await fetchLineImageDataUrl(m`
+
+**Claude:** Now resolve the refs to signed URLs in the admin page:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && python3 - << 'PY' p='src/app/admin/line-receipts/page.tsx' s=open(p).read() old=""" const today = new Date().toISOString(`
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && npm run lint 2>&1 | grep -v "npm notice" | tail -4; npm test 2>&1 | grep -E "^ℹ (tests|pass|fail)"; npm run build 2>&1 |`
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄" && git add -A && git commit -q -m "feat: store LINE receipt images in the private Storage bucket Receipt/invoice photos are fina`
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄" && timeout 120 npx vercel alias set new-activity-nine-ijj6kgtvk-fengs-projects-48babfe6.vercel.app new-activity-nine.vercel.app`
+
+**Claude:** 已部署上線,`database: ok`,路由正常。
+
+## LINE 發票草稿照片
+
+同樣先盤查:**3 筆草稿、全部沒有照片**,所以又是零遷移量——這項純粹是預防性的,避免日後每張 3MB 的發票照片再塞回資料庫。
+
+發票收據屬**財務憑證**,和簽名文件一樣放**私有 bucket**(不是公開的活動照片那個),沿用同一套 `storage://` 參照 + 短效簽名連結機制。Storage 萬一不可用時會退回內嵌 base64,確保**不會漏收家屬傳來的憑證**——寧可暫時佔資料庫空間,也不能把憑證弄丟。
+
+沒有寫遷移腳本,因為沒有資料可搬(寫了也是死程式碼)。
+
+---
+
+## 三輪 Storage 遷移總結
+
+| 資料類型 | Bucket | 存取方式 | 既有資料 |
+|---|---|---|---|
+| 活動照片 | `activity-photos`(公開) | CDN + 一年快取 | ✅ 1134 張已搬完 |
+| 簽名文件 | `elder-documents`(私有) | 10 分鐘簽名連結 | 無(預防性) |
+| 發票憑證 | `elder-documents`(私有) | 10 分鐘簽名連結 | 無(預防性) |
+
+**公開/私有的分野是刻意的**:活動照片是團體活動紀錄,放公開 bucket 換取 CDN 快取效益;簽名同意書與財務憑證含個資,實測確認公開網址會被拒(HTTP 400),只有系統內產生的簽名連結能讀。
+
+## 最終成果
+
+| 指標 | 處理前 | 現在 |
+|---|---|---|
+| 資料庫大小 | 308 MB(額度 62%) | **27 MB(5.4%)** |
+| Egress 熱點 | 4 處(單次頁面最多數百 MB) | 全數修正 |
+| 未來照片/憑證 | 全部塞進 Postgres | 自動進 Storage |
+
+驗證:`tsc` 0 錯誤、lint 0 問題、140 測試全過、正式站健康檢查通過。
+
+三份文件也留在 repo:[Supabase 用量與照片儲存.md](Supabase 用量與照片儲存.md)、[優化與除錯清單.md](優化與除錯清單.md)、[頁面優化優先清單.md](頁面優化優先清單.md)。
+
+**You:** 已有更新部署了嗎
+
+**Claude:** 有,剛剛已部署。讓我實際確認線上版本與本地程式碼一致:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄" && echo "=== 正式站現況 ==="; curl -s -m 25 https://new-activity-nine.vercel.app/api/health; echo; echo "=== 本地 git ==="; git log --o`
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄" && git status --porcelain`
+
+**Claude:** **是的,已完成部署。**
+
+線上版本 `ijj6kgtvk` 對應最新 commit `8447dbd`(LINE 發票憑證進私有 Storage),健康檢查 `database: ok`。
+
+未 commit 的只有 `.recall/` 兩個檔案,那是 Recall 外掛自己的對話紀錄,不是程式碼。
+
+## 本次 session 累計已上線的內容
+
+**功能(6 項)**
+- 廠商管理(長餐/外餐廠商名單,連動快速登記下拉選單)
+- 月結報表便當總數(每月 → 每週 → 每日 → 長者明細下鑽)
+- 家屬 LINE 綁定碼(自動產生 6 碼,家屬在 LINE 輸入即自動綁定)
+- BD03 額度批次匯入(衛福部 LCMS 資料解析比對)
+- 跨據點 BD03 頁分頁(每頁 20 筆)
+- 同名長者防錯(清冊匯入不再靜默改錯人、綁定選單自動加辨識資訊)
+
+**效能與儲存**
+- 4 個 egress 熱點修正
+- 1134 張活動照片搬到 Storage
+- 簽名文件/發票憑證改存私有 bucket
+- 資料庫 308 MB → 27 MB
+
+**資料庫 schema**
+- 新增 `meal_vendors`、`elder_bd03_allocations`、`elders.line_binding_code`
+- 補上 schema 有宣告但資料庫缺少的 `finance_month_snapshots` 表與 `health_records.height` 欄位(月結結轉功能原本是壞的)
+
+## 兩件建議你抽空確認的事
+
+1. **實際點進系統看一下**,特別是活動列表的照片顯示(1134 張已改從 Storage 讀取),以及快速登記頁的廠商下拉選單。我驗證了 API 層與資料層,但沒有真的用瀏覽器登入操作過。
+
+2. **廠商管理需要你先建立名單**才會出現在快速登記的下拉選單(路徑:據點首頁 → 費用管理 → 廠商管理)。在那之前下拉只會有「據點自購」和「其他」。
+
+**You:** <task-notification>
+<task-id>bqo8lflwk</task-id>
+<summary>Monitor event: "activity photo migration progress"</summary>
+<event>[Monitor timed out — re-arm if needed.]</event>
+</task-notification>
+
+**Claude:** 照片搬移監看器逾時關閉,這是預期的——搬移早已完成(先前已驗證:1134 張全數轉為 Storage URL、base64 歸零),不需要重新啟動。
+
+目前沒有進行中的背景工作,所有變更都已部署上線。

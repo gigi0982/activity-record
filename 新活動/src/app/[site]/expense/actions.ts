@@ -6,7 +6,11 @@ import { getAllSites } from '@/config/sites';
 import { prisma } from '@/lib/prisma';
 import { requireUser } from '@/lib/session';
 import { canAccessSite } from '@/lib/auth';
-import { canAccessExpenseCategory, canManageAllExpenseCategories } from '@/lib/expense-visibility';
+import {
+  canAccessExpenseCategory,
+  canAccessIncomeCategory,
+  canManageAllExpenseCategories,
+} from '@/lib/expense-visibility';
 import { assertDateNotMonthlyLocked } from '@/lib/monthly-lock-server';
 import { writeAuditLog } from '@/lib/audit-log';
 import {
@@ -198,8 +202,17 @@ export async function createFinance(siteId: string, formData: FormData) {
   const amount = Number(formData.get('amount') || 0);
   const date = String(formData.get('date') || '');
   if (!category || !amount || !date) throw new Error('必填欄位不可空白');
-  if (!canManageAllExpenseCategories(user.role) && !canAccessExpenseCategory(user.role, category)) {
-    throw new Error('據點帳號目前只能登記零用金收入或支出');
+  // 收入與支出各有自己的分類清單，必須分開判斷，否則收入永遠比對不到而被拒絕。
+  const categoryAllowed =
+    type === 'income'
+      ? canAccessIncomeCategory(user.role, category)
+      : canManageAllExpenseCategories(user.role) || canAccessExpenseCategory(user.role, category);
+  if (!categoryAllowed) {
+    throw new Error(
+      type === 'income'
+        ? `目前的帳號權限無法登記「${category}」收入`
+        : '據點帳號目前只能登記零用金收入或支出'
+    );
   }
   const description = await buildLunchExpenseDescription(siteId, formData, amount, category);
 

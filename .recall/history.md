@@ -3476,3 +3476,91 @@ npm run migrate:activity-photos -- --limit 50    # 分批搬
 **Claude:** 照片搬移監看器逾時關閉,這是預期的——搬移早已完成(先前已驗證:1134 張全數轉為 Storage URL、base64 歸零),不需要重新啟動。
 
 目前沒有進行中的背景工作,所有變更都已部署上線。
+
+**You:** 新增收入會跳掉,不能KEY
+
+**Claude:** 我看一下月結報表的新增收入表單。先確認是不是我這輪改動造成的:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && grep -n "新增收入" -B 5 -A 3 src/app/\[site\]/fees/page.tsx | head -30`
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && sed -n '528,577p' src/app/\[site\]/fees/page.tsx`
+
+**Claude:** 表單本身是單純的 server action 表單,沒有明顯問題。查一下這頁的 client 元件——如果有元件在瀏覽器端出錯,整頁的互動都會失效:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && for f in $(grep -oE "from '(\./|@/)[^']+'" src/app/\[site\]/fees/page.tsx | sed "s/from '//;s/'//" | sort -u); do path=$(`
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && grep -oE "from '[^']+'" "src/app/[site]/fees/page.tsx" | sed "s/from '//;s/'//" | grep -E "^(@/|\./)" | sort -u`
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && sed -n '1,40p' "src/app/[site]/fees/page.tsx" | grep -n "import" ; echo "=== 第524行附近的元件 ==="; sed -n '505,530p' "src/app/`
+
+**Claude:** 本檔內沒有會影響互動的 client 元件。直接看正式站的執行記錄,確認月結頁是否有錯誤:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄" && timeout 90 npx vercel logs new-activity-nine-ijj6kgtvk-fengs-projects-48babfe6.vercel.app 2>&1 | grep -v "npm notice" | tail`
+
+**Claude:** 沒有歷史錯誤記錄。換個角度——「不能KEY」常見於主執行緒被卡住。查一下這頁傳給 client 元件的資料量:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && head -30 src/components/ExcelDownloadButton.tsx; echo "=== 傳入的資料規模 ==="; grep -n "ExcelDownloadButton" -A 6 "src/app/[sit`
+
+**Claude:** `ExcelDownloadButton` 只在點擊時運作,不是主因。但我注意到一個更可能的問題——這個表單**完全沒有錯誤處理**:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && grep -n "addIncomeAction" -A 4 "src/app/[site]/fees/page.tsx" | head -8; echo "=== 權限規則 ==="; cat src/lib/expense-visibil`
+
+**Claude:** **找到問題了。** 這是權限判斷的 bug,不是我這輪改動造成的。先確認使用者角色分布:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && cat > roles-tmp.ts << 'EOF' import { PrismaClient } from '@prisma/client'; const prisma = new PrismaClient(); async funct`
+
+**Claude:** 確認了:**4 個 siteAdmin(各據點日常使用)+ 1 個 superAdmin**。既有收入全是快速登記自動產生的,沒有一筆是手動新增——因為**手動新增根本不可能成功**。
+
+## 兩個 bug
+
+**1. 權限判斷把收入拿去比對「支出」分類清單**
+
+```
+月結報表的收入分類:長照補助、社會局、自籌款、家屬繳費、其他收入
+權限清單(SITE_EXPENSE_CATEGORIES):只有「零用金」
+→ siteAdmin 選任何一個都不通過 → 直接 throw
+```
+
+**2. 表單沒有錯誤處理**,server action 一 throw 就是未捕捉錯誤 → 整頁壞掉,這就是你看到的「跳掉」。
+
+修正:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && cat >> src/lib/expense-visibility.ts << 'EOF' // 收入分類與支出分類是兩套：先前權限只檢查支出清單，導致據點帳號選任何收入分類都被拒絕。 export const ALL_INCOME_CATE`
+
+**Claude:** Now fix the crash — 表單要顯示錯誤訊息,而不是整頁壞掉:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && cat > "src/app/[site]/fees/IncomeForm.tsx" << 'EOF' 'use client'; import { useActionState } from 'react'; import { Triang`
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && python3 - << 'PY' import re p='src/app/[site]/fees/page.tsx' s=open(p).read() # 1) 替換 addIncomeAction 為回傳狀態的版本 old_action`
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && npm run lint 2>&1 | grep -v "npm notice" | tail -8`
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && python3 - << 'PY' p='src/app/[site]/fees/page.tsx' s=open(p).read() s=s.replace("const INCOME_CATEGORIES = ['長照補助', '社會局'`
+
+**Claude:** All clean. 部署:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄" && git add -A && git commit -q -m "fix: site accounts could not record income at all (form crashed) Two bugs behind '新增收入會跳掉,不能K`
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄" && timeout 120 npx vercel alias set new-activity-nine-2balxluzj-fengs-projects-48babfe6.vercel.app new-activity-nine.vercel.app`
+
+**Claude:** 別名已切換,但健康檢查回舊的部署 ID(可能是快取)。加上防快取參數再確認:
+  - `Bash: sleep 8; curl -s -m 25 "https://new-activity-nine.vercel.app/api/health?t=$(date +%s)" -H "Cache-Control: no-cache"; echo`
+
+**Claude:** 已修正並部署上線(`2balxluzj`,`database: ok`)。
+
+## 問題原因
+
+「跳掉、不能 KEY」其實是**兩個 bug 疊在一起**,而且**不是我這輪改動造成的**——是原本就存在的:
+
+**1. 權限判斷拿收入去比對「支出」的分類清單**
+
+```
+月結報表提供的收入分類:長照補助、社會局、自籌款、家屬繳費、其他收入
+權限允許清單(據點帳號):只有「零用金」
+→ 選任何一個都不在清單裡 → 直接 throw
+```
+
+我查了資料庫:**4 個日常使用的帳號全是 siteAdmin**,而現存所有收入紀錄都是快速登記自動產生的——**沒有一筆是手動新增的**,因為手動新增從來就不可能成功。
+
+**2. 表單沒有錯誤處理**
+
+原本直接呼叫 server action,一 throw 就變成未捕捉錯誤,Next.js 整頁壞掉——這就是你看到的「跳掉」。連錯誤訊息都看不到,所以完全不知道發生什麼事。
+
+## 修正內容
+
+- **收入有自己的分類清單與權限規則**:siteAdmin 可登記所有收入分類(他們本來就負責現場收費),staff 維持只能登記零用金
+- **改用 `useActionState`**:錯誤直接顯示在表單上,不會再讓整頁壞掉;成功也會顯示「收入已新增」
+- **下拉選單只列出該角色送得出去的分類**,不會選了才被拒絕
+- 金額欄補上 `inputMode="decimal"`,平板上會直接跳數字鍵盤
+
+## 需要你確認的一件事
+
+我把 **siteAdmin 設為可登記全部收入分類**(長照補助、社會局、自籌款、家屬繳費、其他收入)。這是我依據「4 個據點帳號都是 siteAdmin、且他們負責現場收費」推斷的。
+
+如果**長照補助、社會局這類補助款你希望只讓總管理員登記**,跟我說一聲,我把它們移到管理員專屬即可——調整只需要改 [expense-visibility.ts](新活動/src/lib/expense-visibility.ts) 一個清單。
+
+驗證:`tsc` 0 錯誤、lint 0 問題、140 測試全過、正式站健康檢查通過。

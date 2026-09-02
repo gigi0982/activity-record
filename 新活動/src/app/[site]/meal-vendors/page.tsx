@@ -2,6 +2,7 @@ import { Store, Plus, RotateCcw, Ban } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
 import { BackLink } from '@/components/BackLink';
 import { MEAL_VENDOR_KINDS, MEAL_VENDOR_KIND_LABELS, type MealVendorKind } from '@/lib/meal-vendors';
+import { getQuickMealSourceLabels } from '@/lib/quick-registration';
 import { createMealVendor, setMealVendorActive } from './actions';
 
 export default async function MealVendorsPage({ params }: { params: Promise<{ site: string }> }) {
@@ -10,6 +11,9 @@ export default async function MealVendorsPage({ params }: { params: Promise<{ si
     where: { siteId },
     orderBy: [{ name: 'asc' }],
   });
+  // 尚未建立名單時，快速登記會沿用據點原本設定的廠商，這裡一併說明避免誤以為資料遺失。
+  const legacyLabels = getQuickMealSourceLabels(siteId);
+  const legacyVendorNames = [legacyLabels.vendorA, legacyLabels.vendorB].filter(Boolean);
 
   async function addAction(formData: FormData) {
     'use server';
@@ -41,6 +45,7 @@ export default async function MealVendorsPage({ params }: { params: Promise<{ si
           key={kind}
           kind={kind}
           vendors={vendors.filter((vendor) => vendor.kind === kind)}
+          legacyVendorNames={legacyVendorNames}
           addAction={addAction}
           toggleActiveAction={toggleActiveAction}
         />
@@ -52,10 +57,12 @@ export default async function MealVendorsPage({ params }: { params: Promise<{ si
 function MealVendorKindSection({
   kind,
   vendors,
+  legacyVendorNames,
   addAction,
   toggleActiveAction,
 }: {
   kind: MealVendorKind;
+  legacyVendorNames: string[];
   vendors: { id: string; name: string; isActive: boolean }[];
   addAction: (formData: FormData) => Promise<void>;
   toggleActiveAction: (vendorId: string, nextActive: boolean) => Promise<void>;
@@ -86,9 +93,13 @@ function MealVendorKindSection({
       </form>
 
       {activeVendors.length === 0 ? (
-        <p className="rounded-lg border border-dashed border-gray-200 px-3 py-4 text-center text-sm text-gray-400">
-          尚未設定{MEAL_VENDOR_KIND_LABELS[kind]}
-        </p>
+        <div className="rounded-lg border border-dashed border-amber-200 bg-amber-50/60 px-3 py-4 text-center text-sm">
+          <p className="font-medium text-amber-800">尚未設定{MEAL_VENDOR_KIND_LABELS[kind]}</p>
+          <p className="mt-1 text-xs text-amber-700">
+            快速登記目前仍沿用原本的「{legacyVendorNames.join('、')}」，不影響現場登記；
+            在這裡建立正式名單後就會改用新名單。
+          </p>
+        </div>
       ) : (
         <div className="divide-y rounded-lg border border-gray-100">
           {activeVendors.map((vendor) => (

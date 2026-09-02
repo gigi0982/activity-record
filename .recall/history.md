@@ -3564,3 +3564,31 @@ npm run migrate:activity-photos -- --limit 50    # 分批搬
 如果**長照補助、社會局這類補助款你希望只讓總管理員登記**,跟我說一聲,我把它們移到管理員專屬即可——調整只需要改 [expense-visibility.ts](新活動/src/lib/expense-visibility.ts) 一個清單。
 
 驗證:`tsc` 0 錯誤、lint 0 問題、140 測試全過、正式站健康檢查通過。
+
+**You:** 只讓總管理員登記
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && python3 - << 'PY' p='src/lib/expense-visibility.ts' s=open(p).read() old=s[s.index("// 收入分類與支出分類是兩套"):] new='''// 收入分類與支出`
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && npx tsc --noEmit 2>&1 | grep -v "npm notice" | head -4; npm run lint 2>&1 | grep -v "npm notice" | tail -3; npm test 2>&1`
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄" && git add -A && git commit -q -m "fix: restrict subsidy income categories to admin roles 長照補助/社會局/自籌款 are organisation-level fu`
+  - `Bash: sleep 6; curl -s -m 25 "https://new-activity-nine.vercel.app/api/health?t=$(date +%s)" -H "Cache-Control: no-cache"; echo`
+
+**Claude:** 已調整並部署上線(`dy3nxhduw`,`database: ok`)。
+
+## 收入分類權限
+
+| 角色 | 可登記的收入分類 |
+|---|---|
+| **superAdmin / financeAdmin** | 長照補助、社會局、自籌款、家屬繳費、其他收入、零用金(全部) |
+| **siteAdmin**(4 個據點帳號) | 家屬繳費、其他收入、零用金 |
+| **staff** | 零用金 |
+
+**長照補助、社會局、自籌款**已改為總管理員/財務管理員專屬。我把「自籌款」也歸在這一類——它跟另外兩項一樣屬於機構層級的款項,不是據點現場收費。如果你認為自籌款該讓據點登記,說一聲我移過去。
+
+據點帳號保留的是他們實際會收的錢:家屬繳費、其他收入、零用金。
+
+## 兩層防護
+
+不只是介面隱藏——**下拉選單只列出該角色能用的分類,server action 也會再驗一次**。就算有人直接送出未授權的分類,伺服器端一樣會擋下,並顯示明確訊息而不是讓頁面壞掉。
+
+我加了 4 個權限測試把這個規則鎖住(涵蓋各角色的可用/不可用分類、以及不存在的分類),之後改動如果不小心放寬權限,測試會直接失敗。
+
+驗證:`tsc` 0 錯誤、lint 0 問題、**144 測試全過**、正式站健康檢查通過。

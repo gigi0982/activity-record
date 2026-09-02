@@ -30,7 +30,19 @@ describe('meal vendor labels', () => {
     assert.equal(labels.v1, '禾豐便當');
     assert.equal(labels.selfPurchase, '據點自購');
     assert.equal(labels.other, '其他');
+    // 已建立名單後就不再提供舊的 A/B 選項。
     assert.equal(labels.vendorA, undefined);
+  });
+
+  it('keeps the previous site-config vendors when no vendor list exists yet', () => {
+    const luodong = buildQuickMealSourceLabels([], 'luodong');
+    assert.equal(luodong.vendorA, '慈心便當');
+    assert.equal(luodong.vendorB, '庭香便當');
+    assert.equal(luodong.selfPurchase, '據點自購');
+
+    const other = buildQuickMealSourceLabels([], 'sanxing');
+    assert.equal(other.vendorA, 'A便當');
+    assert.equal(other.vendorB, 'B便當');
   });
 
   it('buildReconciliationMealSourceLabels keeps legacy vendorA/vendorB alongside new vendor ids', () => {

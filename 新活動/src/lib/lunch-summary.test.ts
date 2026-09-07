@@ -59,6 +59,50 @@ describe('buildMonthlyLunchSummary', () => {
     );
   });
 
+  it('breaks the month down by vendor, most ordered first', () => {
+    const summary = buildMonthlyLunchSummary(
+      [
+        { date: '2026-05-04', category: '餐費收入', description: '[quick:elder-1:meal] [mealSource:v1]' },
+        { date: '2026-05-04', category: '餐費收入', description: '[quick:elder-2:meal] [mealSource:v2]' },
+        { date: '2026-05-05', category: '餐費收入', description: '[quick:elder-1:meal] [mealSource:v1]' },
+        { date: '2026-05-05', category: '外傭餐費收入', description: '[quick:elder-2:caregiverMeal] [mealSource:v1]' },
+      ],
+      elders,
+      { v1: '慈心便當', v2: '庭香便當' }
+    );
+
+    assert.deepEqual(
+      summary.vendors.map((vendor) => [vendor.label, vendor.count]),
+      [
+        ['慈心便當', 3],
+        ['庭香便當', 1],
+      ]
+    );
+    // 每日份數要能直接照著訂餐（份數相同時順序不具意義，故排序後比對）
+    const [firstDay] = summary.weeks[0].days;
+    assert.deepEqual(
+      firstDay.vendors.map((vendor) => `${vendor.label}:${vendor.count}`).sort(),
+      ['慈心便當:1', '庭香便當:1'].sort()
+    );
+    assert.equal(summary.weeks[0].total, 4);
+  });
+
+  it('resolves legacy vendorA/vendorB codes and flags records with no source', () => {
+    const summary = buildMonthlyLunchSummary(
+      [
+        { date: '2026-05-04', category: '餐費收入', description: '[quick:elder-1:meal] [mealSource:vendorA]' },
+        { date: '2026-05-04', category: '餐費收入', description: '[quick:elder-2:meal]' },
+      ],
+      elders,
+      { vendorA: '慈心便當' }
+    );
+
+    assert.deepEqual(
+      summary.vendors.map((vendor) => `${vendor.label}:${vendor.count}`).sort(),
+      ['慈心便當:1', '未指定來源:1'].sort()
+    );
+  });
+
   it('ignores records without a quick-registration meal marker', () => {
     const summary = buildMonthlyLunchSummary(
       [

@@ -403,7 +403,11 @@ export default async function FeesPage({
   const lunchWarningCount = lunchReconciliationRows.filter(
     (row) => row.status === 'mismatch' || row.status === 'missingPettyCash'
   ).length;
-  const monthlyLunchSummary = buildMonthlyLunchSummary(incomeRecords, elders);
+  const monthlyLunchSummary = buildMonthlyLunchSummary(
+    incomeRecords,
+    elders,
+    reconciliationMealSourceLabels
+  );
   const yuanta = buildYuantaChargeRows({
     records,
     elders,
@@ -1077,6 +1081,18 @@ function MonthlyLunchSummaryCard({ summary }: { summary: MonthlyLunchSummary }) 
             <div className="mt-1 text-xs font-medium text-gray-400">
               點一下依週次展開，可再展開每日長者／外傭便當明細
             </div>
+            {summary.vendors.length > 0 ? (
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {summary.vendors.map((vendor) => (
+                  <span
+                    key={vendor.source}
+                    className="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-800"
+                  >
+                    {vendor.label} {vendor.count} 份
+                  </span>
+                ))}
+              </div>
+            ) : null}
           </div>
           <ChevronDown className="mt-1 h-5 w-5 shrink-0 text-gray-400 transition-transform group-open:rotate-180" />
         </div>
@@ -1096,6 +1112,16 @@ function MonthlyLunchSummaryCard({ summary }: { summary: MonthlyLunchSummary }) 
                   </span>
                 </summary>
                 <div className="mt-2 space-y-2 border-t border-gray-100 pt-2">
+                  <div className="flex flex-wrap gap-1.5">
+                    {week.vendors.map((vendor) => (
+                      <span
+                        key={vendor.source}
+                        className="rounded-full bg-gray-100 px-2 py-0.5 text-xs text-gray-600"
+                      >
+                        {vendor.label} {vendor.count} 份
+                      </span>
+                    ))}
+                  </div>
                   {week.days.map((day) => (
                     <details key={day.date} className="group/day rounded-lg bg-gray-50 px-3 py-2">
                       <summary className="flex cursor-pointer list-none items-center justify-between">
@@ -1105,7 +1131,18 @@ function MonthlyLunchSummaryCard({ summary }: { summary: MonthlyLunchSummary }) 
                           <ChevronDown className="h-3.5 w-3.5 text-gray-400 transition-transform group-open/day:rotate-180" />
                         </span>
                       </summary>
-                      <div className="mt-2 flex flex-wrap gap-1.5 border-t border-gray-200 pt-2">
+                      <div className="mt-2 border-t border-gray-200 pt-2">
+                        <div className="mb-2 flex flex-wrap gap-1.5">
+                          {day.vendors.map((vendor) => (
+                            <span
+                              key={vendor.source}
+                              className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-800"
+                            >
+                              {vendor.label} {vendor.count} 份
+                            </span>
+                          ))}
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
                         {day.details.map((detail, index) => (
                           <span
                             key={`${detail.elderId}-${detail.mealType}-${index}`}
@@ -1115,8 +1152,10 @@ function MonthlyLunchSummaryCard({ summary }: { summary: MonthlyLunchSummary }) 
                             <span className={detail.mealType === 'caregiver' ? 'ml-1 text-cyan-600' : 'ml-1 text-teal-600'}>
                               （{detail.mealType === 'caregiver' ? '外傭餐' : '長者餐'}）
                             </span>
+                            <span className="ml-1 text-gray-400">{detail.vendorLabel}</span>
                           </span>
                         ))}
+                        </div>
                       </div>
                     </details>
                   ))}

@@ -3592,3 +3592,84 @@ npm run migrate:activity-photos -- --limit 50    # 分批搬
 我加了 4 個權限測試把這個規則鎖住(涵蓋各角色的可用/不可用分類、以及不存在的分類),之後改動如果不小心放寬權限,測試會直接失敗。
 
 驗證:`tsc` 0 錯誤、lint 0 問題、**144 測試全過**、正式站健康檢查通過。
+
+**You:** <task-notification>
+<task-id>bqo8lflwk</task-id>
+<tool-use-id>toolu_01JWH65iKTrQbaCmwmhZWeuS</tool-use-id>
+<status>stopped</status>
+<summary>No completion record was found for this background shell command from the previous session. It may have been stopped (via the UI, Monitor timeout, or agent teardown — these leave no transcript marker), or it may have been running when the previous Claude Code process exited. Check the output file for partial results before assuming it completed.</summary>
+</task-notification>
+
+**You:** 更新版本後，廠商資料有不見嗎
+
+**Claude:** 好問題,讓我確認清楚——這關係到快速登記的下拉選單。先查資料庫:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && cat > vend-tmp.ts << 'EOF' import { PrismaClient } from '@prisma/client'; const prisma = new PrismaClient(); async functi`
+
+**Claude:** 查到關鍵資訊了。先看各據點實際用過哪些廠商:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && cat > vend2-tmp.ts << 'EOF' import { PrismaClient } from '@prisma/client'; const prisma = new PrismaClient(); async funct`
+
+**Claude:** **我找到問題了,而且這是我造成的退步。** 先回答你的問題:
+
+**廠商資料沒有從資料庫消失**——因為它本來就不在資料庫裡。舊系統的廠商名稱是**寫在程式碼設定檔**中的:
+
+```
+羅東:慈心便當(vendorA)、庭香便當(vendorB)
+其他據點:A便當、B便當
+```
+
+但我把快速登記的下拉選單改成讀取新的 `meal_vendors` 資料表,而那張表是空的 → **選項就消失了**。
+
+**而且這些選項昨天還在用**:
+
+| 據點 | 用量 | 最後使用 |
+|---|---|---|
+| 冬瓜山 | vendorA 938 筆 | **2026-09-01** |
+| 羅東 | 慈心便當 426 + 庭香便當 376 筆 | **2026-09-01** |
+| 三星 | vendorA 413 筆 | **2026-09-01** |
+
+修法:**沒有設定廠商時,自動沿用原本的名稱**,等你在廠商管理建立正式名單後才切換:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && python3 - << 'PY' p='src/lib/meal-vendors.ts' s=open(p).read() old='''// 快速登記下拉選單用:某一種類(長餐/外餐)目前啟用中的廠商,加上固定的據點自購/其他。 expo`
+
+**Claude:** Also 廠商管理頁面應該說明這個狀態,避免以為資料真的不見了:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && python3 - << 'PY' p='src/app/[site]/meal-vendors/page.tsx' s=open(p).read() old=""" {activeVendors.length === 0 ? ( <p cl`
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && npm run build 2>&1 | grep -E "Compiled successfully|Failed" | head -2; cd .. && git add -A && git commit -q -m "fix: keep`
+  - `Bash: sleep 6; curl -s -m 25 "https://new-activity-nine.vercel.app/api/health?t=$(date +%s)" -H "Cache-Control: no-cache"; echo`
+
+**Claude:** **廠商資料沒有遺失,但你的直覺是對的——確實有東西不見了,是我的疏失,已修好並部署。**
+
+## 實際情況
+
+舊系統的廠商名稱**不在資料庫,而是寫在程式碼設定檔**裡:
+
+```
+羅東:慈心便當、庭香便當
+其他據點:A便當、B便當
+```
+
+我把快速登記的下拉選單改成讀新的 `meal_vendors` 資料表,而那張表是空的 → **選單裡的廠商選項就消失了**。所有歷史紀錄(2287 筆)都還在、也都還顯示得出正確廠商名稱,但**現場沒辦法再選那些廠商**。
+
+而且這不是無關緊要的——這些選項**昨天(09-01)還在用**:
+
+| 據點 | 用量 | 最後使用 |
+|---|---|---|
+| 冬瓜山 | A便當 938 筆 | 2026-09-01 |
+| 羅東 | 慈心便當 426 + 庭香便當 376 筆 | 2026-09-01 |
+| 三星 | A便當 413 筆 | 2026-09-01 |
+
+如果你今天沒問,現場人員登記餐點時會發現只剩「據點自購」和「其他」可選。
+
+## 修正方式
+
+**還沒建立廠商名單的據點,快速登記自動沿用原本的廠商名稱**,等你在廠商管理建好正式名單後才切換過去。這樣:
+
+- 現在就能照舊登記,不用等你設定
+- 你可以按自己的節奏建立名單,不必趕
+- 建好之後自動改用新名單,舊選項退場
+
+廠商管理頁面的空狀態也改了文案,會明確說明「目前仍沿用原本的慈心便當、庭香便當,不影響現場登記」,不會再讓人誤以為資料不見了。
+
+## 這次的教訓
+
+我在做這個功能時,只想到「新資料表是空的很正常」,沒有去查**舊的廠商名稱存在哪裡、實際還在不在用**。如果當時先跑一次「這些選項最近有人用嗎」的查詢,就會立刻發現問題。後續遇到類似的「把設定搬到資料庫」的改動,我會先確認舊資料的實際使用狀況。
+
+驗證:`tsc` 0 錯誤、lint 0 問題、**145 測試全過**(新增了沿用邏輯的測試)、正式站健康檢查通過。

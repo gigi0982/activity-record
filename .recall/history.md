@@ -3673,3 +3673,57 @@ npm run migrate:activity-photos -- --limit 50    # 分批搬
 我在做這個功能時,只想到「新資料表是空的很正常」,沒有去查**舊的廠商名稱存在哪裡、實際還在不在用**。如果當時先跑一次「這些選項最近有人用嗎」的查詢,就會立刻發現問題。後續遇到類似的「把設定搬到資料庫」的改動,我會先確認舊資料的實際使用狀況。
 
 驗證:`tsc` 0 錯誤、lint 0 問題、**145 測試全過**(新增了沿用邏輯的測試)、正式站健康檢查通過。
+
+**You:** 本月便當是總數，可再列出各別廠商的便當數?
+
+**You:** [Image: original 2024x620, displayed at 2000x613. Multiply coordinates by 1.01 to map to original image.]
+
+**Claude:** 便當來源本來就記在紀錄裡,只是我沒把它彙總出來。加上各廠商份數:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && python3 - << 'PY' p='src/lib/lunch-summary.ts' s=open(p).read() s=s.replace("""export type LunchDayDetail = { elderId: st`
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && python3 - << 'PY' p='src/lib/lunch-summary.ts' s=open(p).read() start=s.index('export function buildMonthlyLunchSummary('`
+
+**Claude:** Now update the tests and the UI:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && python3 - << 'PY' p='src/lib/lunch-summary.test.ts' s=open(p).read() s=s.replace(""" const [day] = summary.weeks[0].days;`
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && npx tsx --test src/lib/lunch-summary.test.ts 2>&1 | grep -A 14 "breaks the month down" | grep -E "actual|expected|\+|\-"`
+
+**Claude:** 測試的預期順序寫錯了——兩者份數相同時走中文排序,`庭香`排在`慈心`前。份數相同時順序本來就沒有意義,測試不該依賴 locale:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && python3 - << 'PY' p='src/lib/lunch-summary.test.ts' s=open(p).read() s=s.replace(""" // 每日份數要能直接照著訂餐 const [firstDay] = s`
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && npx tsx --test src/lib/lunch-summary.test.ts 2>&1 | grep -B 3 -A 16 "AssertionError" | head -28`
+
+**Claude:** `.sort()` 用的是碼位順序,我的預期值也要同樣排序:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && python3 - << 'PY' p='src/lib/lunch-summary.test.ts' s=open(p).read() s=s.replace(""" firstDay.vendors.map((vendor) => `${`
+
+**Claude:** All pass. Now render the vendor breakdown in the UI:
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && python3 - << 'PY' p='src/app/[site]/fees/page.tsx' s=open(p).read() # 傳入標籤對照表，讓廠商代碼還原成名稱 s=s.replace("const monthlyLunchS`
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄/新活動" && npm run lint 2>&1 | grep -v "npm notice" | tail -4; npm test 2>&1 | grep -E "^ℹ (tests|pass|fail)"; npm run build 2>&1 |`
+  - `Bash: cd "/Users/feng/Downloads/活動紀錄" && git add -A && git commit -q -m "feat: break the monthly lunchbox total down by vendor The card only showed a combined count,`
+  - `Bash: sleep 6; curl -s -m 25 "https://new-activity-nine.vercel.app/api/health?t=$(date +%s)" -H "Cache-Control: no-cache"; echo`
+
+**Claude:** 可以,已加上並部署。廠商資訊本來就記在每筆登記裡(`[mealSource:]` 標記),只是我先前沒把它彙總出來。
+
+## 現在的顯示方式
+
+**月層級**(卡片標題下方)— 橘色標籤列出各廠商總份數,份數多的排前面:
+```
+本月便當總數  63 份
+  [慈心便當 38 份] [庭香便當 20 份] [據點自購 5 份]
+```
+
+**週層級**(展開後)— 灰色標籤顯示該週各廠商份數
+
+**日層級**(再展開)— 橘色標籤顯示當日各廠商份數,**這是可以直接照著訂餐的數字**:
+```
+09/07  13 份
+  [慈心便當 8 份] [庭香便當 5 份]
+  王小明（長者餐）慈心便當   陳小華（外傭餐）庭香便當  ...
+```
+
+每位長者的明細也會標示是哪一家,方便核對。
+
+## 兩個細節
+
+**舊資料照樣看得懂**:2287 筆歷史紀錄用的是 `vendorA`/`vendorB` 代碼,會自動還原成「慈心便當」「庭香便當」這些實際名稱,不會顯示成代碼。
+
+**沒有來源的不會憑空消失**:如果某筆登記當初沒選廠商,會歸在「未指定來源」而不是被忽略——這樣月總數才不會跟各廠商加總對不起來,也能提醒你哪幾筆漏選。
+
+驗證:`tsc` 0 錯誤、lint 0 問題、**147 測試全過**(新增 2 個廠商彙總測試)、正式站健康檢查通過。

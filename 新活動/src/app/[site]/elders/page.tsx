@@ -162,7 +162,7 @@ export default async function EldersPage({
           FROM audit_logs
           WHERE site_id = ${siteId}
             AND target_type = ANY(${SIGNED_TARGET_TYPES}::text[])
-            AND target_id = ANY(${elderIds}::uuid[])
+            AND target_id = ANY(${elderIds}::text[])
           ORDER BY created_at DESC
         `
       : [];

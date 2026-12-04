@@ -317,43 +317,44 @@ export async function saveQuickAttendance(siteId: string, formData: FormData) {
   const ratingBasesAM = basesOf('ratingBaseAM');
   const ratingBasesPM = basesOf('ratingBasePM');
 
-  const [site, elders, allMealVendors] = await Promise.all([
-    prisma.site.findUnique({ where: { id: siteId }, select: { feeRates: true } }),
-    // 不限 isActive：結案後仍要能更正歷史日期的登記。
-    prisma.elder.findMany({
-      where: { siteId, id: { in: [...editedIds] } },
-      select: {
-        id: true,
-        name: true,
-        isSelfFunded: true,
-        isForeign: true,
-        feeOverrides: true,
-        bd03Quota: true,
-        welfareStatus: true,
-      },
-    }),
-    // 含停用廠商：歷史登記的來源要保留得住、寫得出名稱。
-    prisma.mealVendor.findMany({
-      where: { siteId },
-      select: { id: true, name: true, kind: true, isActive: true },
-    }),
-  ]);
-
-  if (!site) throw new Error('據點不存在');
+  // 不限 isActive：結案後仍要能更正歷史日期的登記。
+  const elders = await prisma.elder.findMany({
+    where: { siteId, id: { in: [...editedIds] } },
+    select: {
+      id: true,
+      name: true,
+      isSelfFunded: true,
+      isForeign: true,
+      feeOverrides: true,
+      bd03Quota: true,
+      welfareStatus: true,
+    },
+  });
 
   const targetIds = new Set(elders.map((elder) => elder.id));
-
-  const elderVendors = allMealVendors.filter((vendor) => vendor.kind === 'elder');
-  const caregiverVendors = allMealVendors.filter((vendor) => vendor.kind === 'caregiver');
-  const selectableElderSources = buildQuickMealSourceLabels(elderVendors.filter((vendor) => vendor.isActive), siteId);
-  const selectableCaregiverSources = buildQuickMealSourceLabels(caregiverVendors.filter((vendor) => vendor.isActive), siteId);
-  const elderMealSourceLabels = { ...buildReconciliationMealSourceLabels(elderVendors, siteId), ...selectableElderSources };
-  const caregiverMealSourceLabels = { ...buildReconciliationMealSourceLabels(caregiverVendors, siteId), ...selectableCaregiverSources };
 
   await prisma.$transaction(async (tx) => {
     for (const scope of ['quickRegistration', 'activities', 'finance', 'driverTrips'] as const) {
       await assertDateNotMonthlyLocked(tx, siteId, date, scope);
     }
+
+    // 費率與廠商在帳務鎖內讀：等鎖期間改過費率或停用廠商，要用改完的結果。
+    const [site, allMealVendors] = await Promise.all([
+      tx.site.findUnique({ where: { id: siteId }, select: { feeRates: true } }),
+      // 含停用廠商：歷史登記的來源要保留得住、寫得出名稱。
+      tx.mealVendor.findMany({
+        where: { siteId },
+        select: { id: true, name: true, kind: true, isActive: true },
+      }),
+    ]);
+    if (!site) throw new Error('據點不存在');
+
+    const elderVendors = allMealVendors.filter((vendor) => vendor.kind === 'elder');
+    const caregiverVendors = allMealVendors.filter((vendor) => vendor.kind === 'caregiver');
+    const selectableElderSources = buildQuickMealSourceLabels(elderVendors.filter((vendor) => vendor.isActive), siteId);
+    const selectableCaregiverSources = buildQuickMealSourceLabels(caregiverVendors.filter((vendor) => vendor.isActive), siteId);
+    const elderMealSourceLabels = { ...buildReconciliationMealSourceLabels(elderVendors, siteId), ...selectableElderSources };
+    const caregiverMealSourceLabels = { ...buildReconciliationMealSourceLabels(caregiverVendors, siteId), ...selectableCaregiverSources };
 
     // 本次調整的長者，當日登記若在開啟畫面後被別人改過，整批不寫入。
     const day = await loadQuickDay(tx, siteId, date);

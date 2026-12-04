@@ -17,6 +17,8 @@ export type AttachmentPdf2DraftState = {
   signerRelation: string;
   signatureDate: string;
   signatureDataUrl: string;
+  /** 簽名當下的簽名人與關係（attachmentSigner）。 */
+  signedBy: string;
 };
 
 function todayString() {
@@ -35,6 +37,7 @@ export function createDefaultAttachmentPdf2Draft({
     signerRelation,
     signatureDate: todayString(),
     signatureDataUrl: '',
+    signedBy: '',
   };
 }
 
@@ -43,7 +46,7 @@ export function sanitizeAttachmentPdf2Draft(value: unknown): Partial<AttachmentP
 
   const record = value as Record<string, unknown>;
   const sanitized: Partial<AttachmentPdf2DraftState> = {};
-  for (const key of ['signerName', 'signerRelation', 'signatureDate', 'signatureDataUrl'] as const) {
+  for (const key of ['signerName', 'signerRelation', 'signatureDate', 'signatureDataUrl', 'signedBy'] as const) {
     if (typeof record[key] === 'string') {
       sanitized[key] = record[key];
     }
@@ -55,8 +58,17 @@ export function mergeAttachmentPdf2Draft(
   base: AttachmentPdf2DraftState,
   value: unknown
 ): AttachmentPdf2DraftState {
-  return {
-    ...base,
-    ...sanitizeAttachmentPdf2Draft(value),
-  };
+  const merged = { ...base, ...sanitizeAttachmentPdf2Draft(value) };
+  // 改版前的簽名沒有記錄簽名人，以載入時的內容為準。
+  if (merged.signatureDataUrl && !merged.signedBy) merged.signedBy = attachmentSigner(merged);
+  return merged;
+}
+
+export function attachmentSigner(draft: AttachmentPdf2DraftState) {
+  return JSON.stringify([draft.signerName, draft.signerRelation]);
+}
+
+/** 紙本只印簽跡與日期，但匯出紀錄會寫簽名人：簽完後換了人，原簽跡不能記在新的人名下。 */
+export function activeAttachmentSignature(draft: AttachmentPdf2DraftState) {
+  return draft.signedBy && draft.signedBy !== attachmentSigner(draft) ? '' : draft.signatureDataUrl;
 }

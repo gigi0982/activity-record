@@ -28,9 +28,10 @@ export function PrintButton({
   disabled?: boolean;
   audit?: DownloadAuditPayload;
 }) {
-  async function handlePrint() {
+  function handlePrint() {
     if (disabled) return;
-    await logPrint(audit);
+    // 稽核在背景送出、不等回應：等的空檔改了欄位，印出來的就不是稽核記下的那一份。
+    void logPrint(audit);
     window.print();
   }
 

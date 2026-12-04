@@ -1,7 +1,10 @@
 import { Clock, KeyRound, MessageSquare, RefreshCw, Send, Trash2, UserCheck, X } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
 import { buildElderLabelMap } from '@/lib/elder-display';
+import { canHandlePendingRegistration } from '@/lib/line-pending';
 import { BackLink } from '@/components/BackLink';
+import { ActionForm } from '@/components/ActionForm';
+import { returnFormError } from '@/lib/form-error';
 import {
   createLineBinding,
   deleteLineBinding,
@@ -19,10 +22,10 @@ export default async function LineSettingsPage({
   params: Promise<{ site: string }>;
   searchParams: Promise<{ test?: string; reason?: string }>;
 }) {
-  await requirePageUser();
+  const user = await requirePageUser();
   const { site: siteId } = await params;
   const sp = await searchParams;
-  const [elders, bindings, pendingList] = await Promise.all([
+  const [elders, bindings, allPending] = await Promise.all([
     prisma.elder.findMany({
       where: { siteId, isActive: true },
       select: { id: true, name: true, lineBindingCode: true, caseNumber: true, birthDate: true },
@@ -38,6 +41,9 @@ export default async function LineSettingsPage({
       orderBy: { receivedAt: 'desc' },
     }),
   ]);
+
+  const elderNames = elders.map((elder) => elder.name);
+  const pendingList = allPending.filter((p) => canHandlePendingRegistration(user.role, p.elderNameHint, elderNames));
 
   // 同名長者在下拉選單中選錯，會把健康通知綁到別人的家屬，因此重複姓名要加上可辨識資訊。
   const elderLabels = buildElderLabelMap(elders);
@@ -136,6 +142,11 @@ export default async function LineSettingsPage({
       </section>
 
       {/* ── 待確認家屬登記 ─────────────────────────────────────────── */}
+      {user.role !== 'superAdmin' && (
+        <p className="mb-2 text-xs text-gray-500">
+          待處理的家屬登記只列出長輩姓名對得上本據點的申請；找不到的請總管理員受理。
+        </p>
+      )}
       {pendingList.length > 0 && (
         <section className="mb-6">
           <h2 className="text-sm font-semibold text-amber-700 mb-2 flex items-center gap-1">
@@ -173,15 +184,16 @@ export default async function LineSettingsPage({
                 </summary>
 
                 {/* 展開後：連結至長者的表單 */}
-                <form
+                <ActionForm
                   action={async (fd: FormData) => {
                     'use server';
-                    await linkPendingRegistration(siteId, fd);
+                    return returnFormError(() =>
+                      linkPendingRegistration(siteId, fd, { elderNameHint: p.elderNameHint, receivedAt: p.receivedAt })
+                    );
                   }}
                   className="border-t border-amber-100 bg-amber-50 p-3 space-y-2"
                 >
                   <input type="hidden" name="pendingId" value={p.id} />
-                  <input type="hidden" name="lineUserId" value={p.lineUserId} />
                   <select
                     name="elderId"
                     required
@@ -220,11 +232,13 @@ export default async function LineSettingsPage({
                       確認連結
                     </button>
                   </div>
-                </form>
-                <form
+                </ActionForm>
+                <ActionForm
                   action={async () => {
                     'use server';
-                    await dismissPendingRegistration(siteId, p.id);
+                    return returnFormError(() =>
+                      dismissPendingRegistration(siteId, p.id, { elderNameHint: p.elderNameHint, receivedAt: p.receivedAt })
+                    );
                   }}
                   className="px-3 pb-3 bg-amber-50"
                 >
@@ -235,7 +249,7 @@ export default async function LineSettingsPage({
                     <X className="w-4 h-4" />
                     略過（不連結）
                   </button>
-                </form>
+                </ActionForm>
               </details>
             ))}
           </div>

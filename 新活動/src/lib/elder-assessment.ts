@@ -30,10 +30,13 @@ export type IadlAssessmentRecord = SoftDeletedRecordFields & {
 
 /** 排「哪一筆最新」用：舊格式（2026/5/1、115.05.01）換成西元 YYYY-MM-DD 再比；認不出的排最舊，不能蓋過有效日期。 */
 export function assessmentDateKey(value: string) {
-  const match = value.trim().match(/^(\d{2,4})[-/.年](\d{1,2})[-/.月](\d{1,2})/);
+  const match = value.trim().match(/^(\d{2,4})[-/.年](\d{1,2})[-/.月](\d{1,2})(?!\d)/);
   if (!match) return '';
   const year = Number(match[1]);
-  return `${year < 1911 ? year + 1911 : year}-${match[2].padStart(2, '0')}-${match[3].padStart(2, '0')}`;
+  const key = `${year < 1911 ? year + 1911 : year}-${match[2].padStart(2, '0')}-${match[3].padStart(2, '0')}`;
+  const date = new Date(`${key}T00:00:00.000Z`);
+  // 13 月、2/30 這類誤植日期不能排在有效紀錄前面。
+  return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(key) ? key : '';
 }
 
 export function newestAssessmentFirst(a: { assessedAt: string }, b: { assessedAt: string }) {

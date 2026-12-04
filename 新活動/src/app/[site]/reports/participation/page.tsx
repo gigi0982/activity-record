@@ -75,11 +75,10 @@ export default async function ParticipationReportPage({
   const selectedTopic = sp.topic || 'all';
   const { start, end } = getMonthRange(month);
 
-  const [elders, activities] = await Promise.all([
+  const [candidates, activities] = await Promise.all([
     prisma.elder.findMany({
-      // 當月有出席紀錄的結案者也要列入，人次才會和季報一致。
-      where: { siteId, OR: [{ isActive: true }, { participants: { some: { activity: { siteId, date: { gte: start, lt: end } } } } }] },
-      select: { id: true, name: true, intakeDate: true, closureDate: true, createdAt: true, serviceHistory: true },
+      where: { siteId, OR: [{ isActive: true }, { closureDate: { not: null } }, { participants: { some: { activity: { siteId, date: { gte: start, lt: end } } } } }] },
+      select: { id: true, name: true, isActive: true, intakeDate: true, closureDate: true, createdAt: true, serviceHistory: true },
       orderBy: { name: 'asc' },
     }),
     prisma.activity.findMany({
@@ -100,6 +99,13 @@ export default async function ParticipationReportPage({
       orderBy: [{ date: 'asc' }, { time: 'asc' }],
     }),
   ]);
+
+  // 結案者只要當月在服務期間內（即使沒出席）或有列名，就要算進平均，結案前後同一個月的數字才不會變。
+  const listedIds = new Set(activities.flatMap((activity) => activity.participants.map((participant) => participant.elderId)));
+  const lastDay = formatDate(new Date(end.getTime() - 86_400_000));
+  const elders = candidates.filter(
+    (elder) => elder.isActive || listedIds.has(elder.id) || wasServedBetween(elder, formatDate(start), lastDay)
+  );
 
   const topics = [...new Set(activities.map((activity) => activity.topic))].sort((a, b) =>
     a.localeCompare(b, 'zh-Hant')

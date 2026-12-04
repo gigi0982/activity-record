@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { parseAssessmentHistoryFormData, latestCdrLevel, latestSiteAssessment, masterScoreAfterSave } from './elder-assessment-form';
 import { recordContent } from './elder-care';
-import { normalizeAdlAssessmentRecords, normalizeCdrAssessmentRecords } from './elder-assessment';
+import { assessmentDateKey, normalizeAdlAssessmentRecords, normalizeCdrAssessmentRecords } from './elder-assessment';
 
 function formDataFromEntries(entries: [string, string][]) {
   const formData = new FormData();
@@ -255,5 +255,15 @@ describe('哪一筆是最新的評估', () => {
 
     const added = parseAssessmentHistoryFormData(cdr([['c', '2026-05-01', '3', '']]), { cdrAssessmentRecords: existing });
     assert.deepEqual(added.cdrAssessmentRecords.map((record) => record.id), ['c', 'a', 'b']);
+  });
+});
+
+describe('assessmentDateKey', () => {
+  it('不存在的日期排最舊', () => {
+    assert.equal(assessmentDateKey('115/13/01'), '');
+    assert.equal(assessmentDateKey('2026-02-30'), '');
+    assert.equal(assessmentDateKey('115/12/311'), '');
+    assert.equal(assessmentDateKey('2026-12-01 上午'), '2026-12-01');
+    assert.equal(assessmentDateKey('115.02.28'), '2026-02-28');
   });
 });

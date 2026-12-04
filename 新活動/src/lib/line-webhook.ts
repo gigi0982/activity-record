@@ -4,7 +4,7 @@ import { Prisma } from '@prisma/client';
 import { writeAuditLog } from '@/lib/audit-log';
 import { prisma } from '@/lib/prisma';
 import { parseLineReceiptText } from '@/lib/line-receipt-draft';
-import { parseLineBindingCodeInput } from '@/lib/line-binding-code';
+import { lockLineBinding, parseLineBindingCodeInput } from '@/lib/line-binding-code';
 import {
   ELDER_DOCUMENT_BUCKET,
   buildStorageObjectPath,
@@ -104,7 +104,7 @@ async function fetchLineImageDataUrl(messageId: string, accessToken: string | un
   if (!contentType.startsWith('image/')) return null;
 
   const buffer = Buffer.from(await res.arrayBuffer());
-  if (buffer.byteLength > MAX_LINE_IMAGE_BYTES) return null;
+  if (buffer.byteLength === 0 || buffer.byteLength > MAX_LINE_IMAGE_BYTES) return null;
 
   return `data:${contentType};base64,${buffer.toString('base64')}`;
 }
@@ -187,16 +187,25 @@ async function createImageReceiptDraft({
   messageId: string;
   accessToken: string | undefined;
 }) {
-  return createDraftOnce(messageId, async () => ({
-    lineUserId: userId,
-    displayName,
-    messageType: 'image',
-    messageId,
-    // 發票/收據屬財務憑證，存進私有 bucket，欄位只保留參照；
-    // Storage 不可用時退回內嵌 base64，避免收不到家屬傳來的憑證。
-    imageDataUrl: await storeReceiptImage(await fetchLineImageDataUrl(messageId, accessToken)),
-    suggestedType: 'expense',
-  }));
+  const unavailable = new Error('LINE_IMAGE_UNAVAILABLE');
+  return createDraftOnce(messageId, async () => {
+    const image = await fetchLineImageDataUrl(messageId, accessToken);
+    // 沒拿到照片就不建草稿：空草稿會回覆「已收到」，同一訊息重送也補不回來。
+    if (!image) throw unavailable;
+    return {
+      lineUserId: userId,
+      displayName,
+      messageType: 'image',
+      messageId,
+      // 發票/收據屬財務憑證，存進私有 bucket，欄位只保留參照；
+      // Storage 不可用時退回內嵌 base64，避免收不到家屬傳來的憑證。
+      imageDataUrl: await storeReceiptImage(image),
+      suggestedType: 'expense' as const,
+    };
+  }).catch((error) => {
+    if (error === unavailable) return null;
+    throw error;
+  });
 }
 
 function buildFamilyWelcomeCard(userId: string) {
@@ -536,40 +545,41 @@ async function handleElderBindingCode(
     return;
   }
 
-  const existingBinding = await prisma.lineBinding.findFirst({
-    where: { elderId: elder.id, lineUserId: userId },
+  // 先記下要結掉的是哪一份申請：查暱稱期間家屬重新登記時，新申請不能被這則舊訊息一起結掉。
+  const seen = await prisma.pendingFamilyRegistration.findUnique({ where: { lineUserId: userId }, select: { receivedAt: true } });
+  const displayName = await getLineDisplayName(userId, config.accessToken);
+  const alreadyBound = await prisma.$transaction(async (tx) => {
+    // 先鎖住這位家屬的申請列：工作人員同時按「確認連結」時，兩邊排隊，不會各綁一位。
+    await tx.$queryRaw`SELECT id FROM pending_family_registrations WHERE line_user_id = ${userId} FOR UPDATE`;
+    await lockLineBinding(tx, userId);
+    const existing = await tx.lineBinding.findFirst({
+      where: { elderId: elder.id, lineUserId: userId },
+      orderBy: { isActive: 'desc' },
+    });
+    if (existing?.isActive) return true;
+    if (existing) {
+      await tx.lineBinding.update({ where: { id: existing.id }, data: { isActive: true, displayName } });
+    } else {
+      await tx.lineBinding.create({
+        data: { siteId: elder.siteId, elderId: elder.id, lineUserId: userId, displayName, notifyHealth: true, notifyActivity: false },
+      });
+    }
+    if (seen) {
+      await tx.pendingFamilyRegistration.updateMany({
+        where: { lineUserId: userId, isLinked: false, receivedAt: seen.receivedAt },
+        data: { isLinked: true },
+      });
+    }
+    return false;
   });
 
-  if (existingBinding?.isActive) {
+  if (alreadyBound) {
     await replyMessage(replyToken, [{
       type: 'text',
       text: `您已經綁定過「${elder.name}」的健康通知服務囉！如需調整通知項目，請聯繫工作人員。`,
     }], config.accessToken);
     return;
   }
-
-  const displayName = await getLineDisplayName(userId, config.accessToken);
-  if (existingBinding) {
-    await prisma.lineBinding.update({
-      where: { id: existingBinding.id },
-      data: { isActive: true, displayName },
-    });
-  } else {
-    await prisma.lineBinding.create({
-      data: {
-        siteId: elder.siteId,
-        elderId: elder.id,
-        lineUserId: userId,
-        displayName,
-        notifyHealth: true,
-        notifyActivity: false,
-      },
-    });
-  }
-  await prisma.pendingFamilyRegistration.updateMany({
-    where: { lineUserId: userId, isLinked: false },
-    data: { isLinked: true },
-  });
 
   await replyMessage(replyToken, [{
     type: 'text',
@@ -583,10 +593,15 @@ async function handleFamilyEvent(event: Record<string, unknown>, config: LineCha
     if (userId) {
       await replyMessage(event.replyToken as string, [buildFamilyWelcomeCard(userId)], config.accessToken);
       const displayName = await getLineDisplayName(userId, config.accessToken);
+      // 已處理過的舊申請重開時清掉上次填的長輩姓名；還沒處理的保留。
+      await prisma.pendingFamilyRegistration.updateMany({
+        where: { lineUserId: userId, isLinked: true },
+        data: { isLinked: false, elderNameHint: null, isAwaitingElderName: false, receivedAt: new Date() },
+      });
       await prisma.pendingFamilyRegistration.upsert({
         where: { lineUserId: userId },
         create: { lineUserId: userId, displayName, isLinked: false },
-        update: { displayName, isLinked: false },
+        update: { displayName },
       });
     }
     return;
@@ -614,7 +629,7 @@ async function handleFamilyEvent(event: Record<string, unknown>, config: LineCha
     await prisma.pendingFamilyRegistration.upsert({
       where: { lineUserId: userId },
       create: { lineUserId: userId, displayName, isLinked: false, isAwaitingElderName: true },
-      update: { displayName, isLinked: false, isAwaitingElderName: true },
+      update: { displayName, isLinked: false, isAwaitingElderName: true, elderNameHint: null, receivedAt: new Date() },
     });
     await replyMessage(replyToken, [{
       type: 'text',
@@ -628,10 +643,12 @@ async function handleFamilyEvent(event: Record<string, unknown>, config: LineCha
       where: { lineUserId: userId },
     });
     if (pending && !pending.isLinked && pending.isAwaitingElderName) {
-      await prisma.pendingFamilyRegistration.update({
-        where: { lineUserId: userId },
+      // 讀到寫之間家屬又重新登記：這則舊回覆不能填進新申請。
+      const saved = await prisma.pendingFamilyRegistration.updateMany({
+        where: { lineUserId: userId, isLinked: false, isAwaitingElderName: true, receivedAt: pending.receivedAt },
         data: { elderNameHint: rawText, isAwaitingElderName: false },
       });
+      if (saved.count === 0) return;
       await replyMessage(replyToken, [{
         type: 'text',
         text: `✅ 感謝您！\n\n長輩姓名：${rawText}\n\n工作人員將盡快為您開通家屬健康通知服務。開通後您將收到長者健康狀態通知。`,
@@ -663,7 +680,9 @@ async function handleAccountingEvent(event: Record<string, unknown>, config: Lin
     const draft = await createImageReceiptDraft({ userId, displayName, messageId: msg.id, accessToken: config.accessToken });
     await replyMessage(replyToken, [{
       type: 'text',
-      text: `✅ 已收到發票/收據照片，已建立待確認草稿。\n\n草稿編號：${draft.id.slice(0, 8)}\n請稍後到電腦後台「LINE 發票草稿」確認入帳。`,
+      text: draft
+        ? `✅ 已收到發票/收據照片，已建立待確認草稿。\n\n草稿編號：${draft.id.slice(0, 8)}\n請稍後到電腦後台「LINE 發票草稿」確認入帳。`
+        : '⚠️ 照片沒有存到，沒有建立草稿。\n\n請重新傳送一次；如果照片很大（超過 3MB），請先縮小或截圖後再傳。',
     }], config.accessToken);
     return;
   }

@@ -2,15 +2,18 @@
 
 import NextImage from 'next/image';
 import Link from 'next/link';
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useMemo, useState, useSyncExternalStore } from 'react';
 import { flushSync } from 'react-dom';
 import { CheckCircle2, ExternalLink, Printer, RotateCcw, Save, Signature } from 'lucide-react';
 import { PrintButton } from '@/components/PrintButton';
 import { SignaturePad } from '@/components/SignaturePad';
+import { useStoredDraft } from '@/components/useStoredDraft';
 import { getSiteShortName } from '@/config/sites';
 import {
   type ElderApplicationSeed,
   type ServiceApplicationDraftState,
+  activeSignature,
+  consentContent,
   createDefaultServiceApplicationDraft,
   mergeServiceApplicationDraft,
   SERVICE_APPLICATION_OVERLAY,
@@ -56,19 +59,6 @@ async function logServiceApplicationDownload({
   }
 }
 
-function readStoredDraft(localKey: string, fallback: ServiceApplicationDraftState) {
-  if (typeof window === 'undefined') return fallback;
-
-  const raw = window.localStorage.getItem(localKey);
-  if (!raw) return fallback;
-
-  try {
-    return mergeServiceApplicationDraft(fallback, JSON.parse(raw));
-  } catch {
-    return fallback;
-  }
-}
-
 function formatRocDateParts(dateString: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dateString)) {
     return { year: '', month: '', day: '' };
@@ -96,19 +86,12 @@ export function ServiceApplicationForm({
 }) {
   const defaultDraft = useMemo(() => createDefaultServiceApplicationDraft(elder), [elder]);
   const localKey = useMemo(() => storageKey(siteId, elderId), [elderId, siteId]);
-  const [draft, setDraft] = useState<ServiceApplicationDraftState>(() =>
-    readStoredDraft(localKey, defaultDraft)
-  );
   const isClient = useSyncExternalStore(
     () => () => {},
     () => true,
     () => false
   );
-
-  useEffect(() => {
-    if (!isClient) return;
-    window.localStorage.setItem(localKey, JSON.stringify(draft));
-  }, [draft, isClient, localKey]);
+  const [draft, setDraft, clearDraft] = useStoredDraft(localKey, defaultDraft, mergeServiceApplicationDraft);
 
   function updateField<K extends keyof ServiceApplicationDraftState>(
     key: K,
@@ -119,13 +102,14 @@ export function ServiceApplicationForm({
 
   function resetDraft() {
     if (!window.confirm('要清除這位長者目前裝置上的申請表草稿嗎？')) return;
-    window.localStorage.removeItem(localKey);
-    setDraft(defaultDraft);
+    clearDraft();
   }
 
   const displayDraft = isClient ? draft : defaultDraft;
   const rocDate = formatRocDateParts(displayDraft.signatureDate);
-  const canExportPdf = Boolean(displayDraft.signatureDataUrl && displayDraft.signatureName.trim());
+  const signature = activeSignature(displayDraft);
+  const signatureOutdated = Boolean(displayDraft.signatureDataUrl) && !signature;
+  const canExportPdf = Boolean(signature && displayDraft.signatureName.trim());
   const auditFilename = `${elder.name}-服務申請表.pdf`;
   const siteShortName = getSiteShortName(siteId);
   const [blankMode, setBlankMode] = useState(false);
@@ -348,11 +332,23 @@ export function ServiceApplicationForm({
               <Signature className="h-4 w-4" />
               家屬簽名
             </div>
-            <SignaturePad
-              value={displayDraft.signatureDataUrl}
-              onChange={(value) => updateField('signatureDataUrl', value)}
-            />
-            {displayDraft.signatureDataUrl ? (
+            {/* 空白表模式整區隱藏，簽名板在隱藏時初始化會變成 0×0：返回時重新掛載。 */}
+            {blankMode ? null : (
+              <SignaturePad
+                value={signature}
+                resetKey={consentContent(displayDraft)}
+                // 簽名綁在簽的人當下看到的內容：另一頁剛改、畫面還沒更新就放開筆，這個簽名不會印出。
+                onChange={(value) =>
+                  setDraft((current) => ({ ...current, signatureDataUrl: value, signedContent: value ? consentContent(displayDraft) : '' }))
+                }
+              />
+            )}
+            {signatureOutdated ? (
+              <div role="status" className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                同意事項或簽名人在簽名後改過，原簽名不會印出。請重新簽名（改回原內容會恢復）。
+              </div>
+            ) : null}
+            {signature ? (
               <div className="mt-3 flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
                 <CheckCircle2 className="h-4 w-4" />
                 已完成簽名，可匯出 PDF。
@@ -413,7 +409,7 @@ export function ServiceApplicationForm({
             consentPhoto={displayDraft.consentPhoto}
             consentSelfName={displayDraft.consentSelfName}
             consentFamilyName={displayDraft.consentFamilyName}
-            signatureDataUrl={displayDraft.signatureDataUrl}
+            signatureDataUrl={signature}
             signatureName={displayDraft.signatureName}
             rocDate={rocDate}
           />

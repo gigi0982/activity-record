@@ -2,6 +2,7 @@
 
 import { revalidatePath } from 'next/cache';
 import { prisma } from '@/lib/prisma';
+import { BILLING_TX, lockSiteBilling } from '@/lib/billing-lock';
 import { requireUser } from '@/lib/session';
 import { canAccessSite, SessionUser } from '@/lib/auth';
 import { isMealVendorKind } from '@/lib/meal-vendors';
@@ -48,10 +49,11 @@ export async function setMealVendorActive(siteId: string, formData: FormData) {
   const isActive = String(formData.get('isActive') || '') === 'true';
   if (!id) throw new Error('廠商 ID 不可空白');
 
-  const result = await prisma.mealVendor.updateMany({
-    where: { id, siteId },
-    data: { isActive },
-  });
+  // 和快速登記共用帳務鎖：停用不能插在「確認廠商可選」與寫入餐費之間。
+  const result = await prisma.$transaction(async (tx) => {
+    await lockSiteBilling(tx, siteId);
+    return tx.mealVendor.updateMany({ where: { id, siteId }, data: { isActive } });
+  }, BILLING_TX);
   if (result.count === 0) throw new Error('NOT_FOUND');
 
   revalidateVendorConsumers(siteId);

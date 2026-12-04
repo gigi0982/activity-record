@@ -93,6 +93,8 @@ export type ServiceApplicationDraftState = {
   signatureName: string;
   signatureDate: string;
   signatureDataUrl: string;
+  /** 簽名當下的同意內容（consentContent）。 */
+  signedContent: string;
 };
 
 const STRING_KEYS = [
@@ -121,6 +123,7 @@ const STRING_KEYS = [
   'signatureName',
   'signatureDate',
   'signatureDataUrl',
+  'signedContent',
 ] as const satisfies ReadonlyArray<keyof ServiceApplicationDraftState>;
 
 const BOOLEAN_KEYS = [
@@ -165,6 +168,7 @@ export function createDefaultServiceApplicationDraft(
     signatureName: elder.emergencyName,
     signatureDate: todayString(),
     signatureDataUrl: '',
+    signedContent: '',
   };
 }
 
@@ -197,10 +201,31 @@ export function mergeServiceApplicationDraft(
   base: ServiceApplicationDraftState,
   value: unknown
 ): ServiceApplicationDraftState {
-  return {
+  const merged = {
     ...base,
     ...sanitizeServiceApplicationDraft(value),
     // 畫面上不能編輯，一律跟著長者主檔：舊草稿不可以把改名前的名字印在同意書上。
     consentSelfName: base.consentSelfName,
   };
+  // 改版前的簽名沒有記錄簽署內容，以載入時的內容為準。
+  if (merged.signatureDataUrl && !merged.signedContent) merged.signedContent = consentContent(merged);
+  return merged;
+}
+
+/** 簽名所同意的內容與簽名人。 */
+export function consentContent(draft: ServiceApplicationDraftState) {
+  return JSON.stringify([
+    draft.consentRules,
+    draft.consentEmergency,
+    draft.consentPhoto,
+    draft.consentSelfName,
+    draft.applicantName,
+    draft.consentFamilyName,
+    draft.signatureName,
+  ]);
+}
+
+/** 可以印在目前內容上的簽名；簽完之後內容改過就是空字串。 */
+export function activeSignature(draft: ServiceApplicationDraftState) {
+  return draft.signedContent && draft.signedContent !== consentContent(draft) ? '' : draft.signatureDataUrl;
 }

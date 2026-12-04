@@ -2,11 +2,14 @@
 
 import NextImage from 'next/image';
 import Link from 'next/link';
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useMemo, useSyncExternalStore } from 'react';
 import { ExternalLink, FileSignature, Save } from 'lucide-react';
 import { PrintButton } from '@/components/PrintButton';
 import { SignaturePad } from '@/components/SignaturePad';
+import { useStoredDraft } from '@/components/useStoredDraft';
 import {
+  activeAttachmentSignature,
+  attachmentSigner,
   ATTACHMENT_PDF2_OVERLAY,
   ATTACHMENT_PDF2_PAGE_IMAGES,
   ATTACHMENT_PDF2_PDF_URL,
@@ -17,19 +20,6 @@ import {
 
 function storageKey(siteId: string, elderId: string) {
   return `attachment-pdf2:${siteId}:${elderId}`;
-}
-
-function readStoredDraft(localKey: string, fallback: AttachmentPdf2DraftState) {
-  if (typeof window === 'undefined') return fallback;
-
-  const raw = window.localStorage.getItem(localKey);
-  if (!raw) return fallback;
-
-  try {
-    return mergeAttachmentPdf2Draft(fallback, JSON.parse(raw));
-  } catch {
-    return fallback;
-  }
 }
 
 function formatRocDateText(dateString: string) {
@@ -93,19 +83,12 @@ export function AttachmentPdf2Form({
     [defaultSignerName, defaultSignerRelation]
   );
   const localKey = useMemo(() => storageKey(siteId, elderId), [elderId, siteId]);
-  const [draft, setDraft] = useState<AttachmentPdf2DraftState>(() =>
-    readStoredDraft(localKey, defaultDraft)
-  );
   const isClient = useSyncExternalStore(
     () => () => {},
     () => true,
     () => false
   );
-
-  useEffect(() => {
-    if (!isClient) return;
-    window.localStorage.setItem(localKey, JSON.stringify(draft));
-  }, [draft, isClient, localKey]);
+  const [draft, setDraft, clearDraft] = useStoredDraft(localKey, defaultDraft, mergeAttachmentPdf2Draft);
 
   function updateField<K extends keyof AttachmentPdf2DraftState>(key: K, value: AttachmentPdf2DraftState[K]) {
     setDraft((current) => ({ ...current, [key]: value }));
@@ -113,13 +96,13 @@ export function AttachmentPdf2Form({
 
   function resetDraft() {
     if (!window.confirm('要清除這位長者目前裝置上的同意書草稿嗎？')) return;
-    window.localStorage.removeItem(localKey);
-    setDraft(defaultDraft);
+    clearDraft();
   }
 
   const displayDraft = isClient ? draft : defaultDraft;
   const rocDateText = formatRocDateText(displayDraft.signatureDate);
-  const canExportPdf = Boolean(displayDraft.signatureDataUrl);
+  const signature = activeAttachmentSignature(displayDraft);
+  const canExportPdf = Boolean(signature);
   const auditFilename = `${elderName}-服務使用說明暨同意書.pdf`;
 
   return (
@@ -229,9 +212,18 @@ export function AttachmentPdf2Form({
               個案或家屬簽名
             </div>
             <SignaturePad
-              value={displayDraft.signatureDataUrl}
-              onChange={(value) => updateField('signatureDataUrl', value)}
+              value={signature}
+              resetKey={attachmentSigner(displayDraft)}
+              // 記簽的人當下看到的簽署人：另一頁剛改、畫面還沒更新就放開筆，這個簽名不會匯出。
+              onChange={(value) =>
+                setDraft((current) => ({ ...current, signatureDataUrl: value, signedBy: value ? attachmentSigner(displayDraft) : '' }))
+              }
             />
+            {displayDraft.signatureDataUrl && !signature ? (
+              <div role="status" className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                簽名人或關係在簽名後改過，原簽名不會匯出。請重新簽名（改回原內容會恢復）。
+              </div>
+            ) : null}
           </div>
         </div>
       </section>
@@ -266,7 +258,7 @@ export function AttachmentPdf2Form({
 
       <section className="space-y-6 print:space-y-0">
         <AttachmentPdf2Preview
-          signatureDataUrl={displayDraft.signatureDataUrl}
+          signatureDataUrl={signature}
           signedDate={rocDateText}
         />
       </section>

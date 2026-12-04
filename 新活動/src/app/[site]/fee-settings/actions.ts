@@ -2,6 +2,7 @@
 
 import { revalidatePath } from 'next/cache';
 import { prisma } from '@/lib/prisma';
+import { BILLING_TX, lockSiteBilling } from '@/lib/billing-lock';
 import { requireUser } from '@/lib/session';
 import { canAccessSite, SessionUser } from '@/lib/auth';
 
@@ -31,14 +32,15 @@ export async function updateFeeRates(siteId: string, formData: FormData) {
   };
 
   await prisma.$transaction(async (tx) => {
-    await tx.$queryRaw`SELECT id FROM sites WHERE id = ${siteId} FOR UPDATE`;
+    // 和週薪確認、車趟異動共用帳務鎖：確認中途改費率，薪資單和支出帳會各用一版。
+    await lockSiteBilling(tx, siteId);
     const site = await tx.site.findUniqueOrThrow({ where: { id: siteId }, select: { feeRates: true } });
     // 整張費率一起送出，舊畫面會把別人剛改的單價寫回原樣。
     if (formData.get('base') !== JSON.stringify(site.feeRates)) {
       throw new Error('費率在你開啟畫面後已被更新，這次沒有儲存。請記下要改的數字，重新整理頁面後再填。');
     }
     await tx.site.update({ where: { id: siteId }, data: { feeRates: rates } });
-  });
+  }, BILLING_TX);
 
   revalidatePath(`/${siteId}/fee-settings`);
 }

@@ -21,6 +21,9 @@ import type {
 import { CareVisitFields, ElderCareFields } from './ElderCareFields';
 import { ElderAssessmentHistoryFields } from './ElderAssessmentHistoryFields';
 import { useLocalDraftState } from './assessment-draft';
+import { DraftNotice } from './DraftNotice';
+import type { AssessmentSectionName } from './assessment-sections';
+import { canonCertificate, canonNpiq } from '@/lib/elder-history-sync';
 import { ElderFormWrapper } from './ElderFormWrapper';
 import { ElderHistoryFields } from './ElderHistoryFields';
 
@@ -28,9 +31,13 @@ type AssessmentTab = 'overview' | 'npiq' | 'site' | 'certificate' | 'feedback';
 export type AssessmentFocus = 'npiq' | 'cdr' | 'site' | 'adl' | 'iadl' | 'certificate' | 'careVisit' | 'satisfaction' | 'caregiverBurden' | 'levelAlert';
 
 type DatedScoreRecord = {
+  /** 資料表紀錄 id（NPI 才有），儲存時用來逐筆更新。 */
+  id?: string;
   assessedAt: string;
   score: number;
   note: string;
+  /** 照顧者負荷量表才有：人工登錄或家屬線上填寫。 */
+  source?: 'manual' | 'online';
 };
 
 type DatedLevelRecord = {
@@ -40,6 +47,8 @@ type DatedLevelRecord = {
 };
 
 type DatedNoteRecord = {
+  /** 資料表紀錄 id（診斷書才有），儲存時用來逐筆更新。 */
+  id?: string;
   assessedAt: string;
   note: string;
 };
@@ -122,7 +131,7 @@ export function AssessmentScalesCenter({
 }: {
   siteId: string;
   elders: AssessmentCenterItem[];
-  updateTrackingAction: (elderId: string, formData: FormData) => Promise<void>;
+  updateTrackingAction: (elderId: string, formData: FormData) => Promise<void | { errorMessage?: string }>;
   restoreRecordAction: (elderId: string, formData: FormData) => Promise<void>;
   isSuperAdmin: boolean;
   focusedElderId: string | null;
@@ -370,7 +379,7 @@ function AssessmentCard({
   siteId: string;
   elder: AssessmentCenterItem;
   activeTab: AssessmentTab;
-  updateTrackingAction: (elderId: string, formData: FormData) => Promise<void>;
+  updateTrackingAction: (elderId: string, formData: FormData) => Promise<void | { errorMessage?: string }>;
   restoreRecordAction: (elderId: string, formData: FormData) => Promise<void>;
   isSuperAdmin: boolean;
   focusedItem: AssessmentFocus | null;
@@ -442,6 +451,9 @@ function AssessmentCard({
     open: shouldOpenEditor,
     hasOpened: shouldOpenEditor,
   }));
+  // 每次儲存成功就換一個 key 讓表單重新載入：新增的紀錄才會帶著正式的識別碼、各筆的比對基準也跟著更新。
+  // 還沒儲存的其他區塊內容存在本機草稿，重新載入後會接回來。
+  const [formEpoch, setFormEpoch] = useState(0);
   const isEditorOpen = shouldOpenEditor || editorPanelState.open;
   const shouldRenderEditor = isEditorOpen || editorPanelState.hasOpened;
 
@@ -524,8 +536,10 @@ function AssessmentCard({
           <AssessmentEditorBoundary elderName={elder.name}>
             <div className={isEditorOpen ? 'mt-4' : 'mt-4 hidden'}>
               <ElderFormWrapper
+                key={formEpoch}
                 action={updateTrackingAction.bind(null, elder.id)}
                 draftStorageKeyPrefix={draftStorageKeyPrefix}
+                onSaved={() => setFormEpoch((current) => current + 1)}
               >
                 <AssessmentEditorGuide items={editorStatusItems} />
                 <div className="grid gap-4 xl:grid-cols-2">
@@ -535,15 +549,22 @@ function AssessmentCard({
                       title="NPI 與診斷書"
                       description="如果今天只拿到 NPI 或診斷書日期，也可以只填這一區後直接儲存。"
                       saveLabel="儲存 NPI / 診斷書"
+                      section="npiq"
                     >
                       <ElderHistoryFields
                         draftStorageKeyPrefix={draftStorageKeyPrefix}
                         initialNpiqEntries={elder.npiqHistory.map((record) => ({
+                          rowId: record.id ?? '',
+                          base: record.id
+                            ? canonNpiq({ date: record.assessedAt, score: record.score, notes: record.note })
+                            : '',
                           date: record.assessedAt,
                           score: String(record.score),
                           notes: record.note,
                         }))}
                         initialCertificateEntries={elder.certificateHistory.map((record) => ({
+                          rowId: record.id ?? '',
+                          base: record.id ? canonCertificate({ date: record.assessedAt, notes: record.note }) : '',
                           date: record.assessedAt,
                           notes: record.note,
                         }))}
@@ -556,6 +577,7 @@ function AssessmentCard({
                       title="關懷訪視"
                       description="電話訪視或現場關懷完成後，可只新增本區紀錄並立即儲存。"
                       saveLabel="儲存關懷訪視"
+                      section="careVisit"
                     >
                       <CareVisitFields
                         draftStorageKeyPrefix={draftStorageKeyPrefix}
@@ -567,6 +589,7 @@ function AssessmentCard({
                       title="滿意度與照顧者負荷"
                       description="家屬回饋和照顧者負荷可分次取得；填完其中一項即可先儲存。"
                       saveLabel="儲存回饋 / 負荷"
+                      section="feedback"
                     >
                       <ElderCareFields
                         draftStorageKeyPrefix={draftStorageKeyPrefix}
@@ -583,6 +606,7 @@ function AssessmentCard({
                   title="CDR、據點評估、ADL、IADL"
                   description="核心量表常在不同時間完成；新增或補完其中一筆後可先按本區儲存。"
                   saveLabel="儲存核心量表"
+                  section="level"
                 >
                   <ElderAssessmentHistoryFields
                     draftStorageKeyPrefix={draftStorageKeyPrefix}
@@ -599,6 +623,7 @@ function AssessmentCard({
                   title="CMS 等級"
                   description="CMS 可單獨更新；若只需要補 CMS，不必滑完整個表單。"
                   saveLabel="儲存 CMS"
+                  section="cms"
                 >
                   <CmsLevelField
                     draftStorageKeyPrefix={draftStorageKeyPrefix}
@@ -606,6 +631,8 @@ function AssessmentCard({
                   />
                 </AssessmentEditorSection>
                 <SubmitButton
+                  name="section"
+                  value="all"
                   pendingText="儲存評估紀錄中…"
                   className="w-full min-h-12 rounded-xl bg-emerald-600 px-4 py-3 text-base font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
                 >
@@ -819,7 +846,7 @@ function AssessmentCard({
             latestValue={latestBurden ? `${latestBurden.score} 分` : '尚未填寫'}
             latestDate={latestBurden?.assessedAt || '尚無日期'}
             rows={elder.caregiverBurdenHistory.map((record) => ({
-              title: `${record.assessedAt}｜${record.score} 分`,
+              title: `${record.assessedAt}｜${record.score} 分${record.source === 'online' ? '｜線上填寫' : ''}`,
               note: record.note,
             }))}
             tone={latestBurden && latestBurden.score >= 41 ? 'red' : latestBurden ? 'amber' : 'gray'}
@@ -912,12 +939,15 @@ function AssessmentEditorSection({
   title,
   description,
   saveLabel,
+  section,
   children,
 }: {
   id: string;
   title: string;
   description: string;
   saveLabel: string;
+  /** 這個儲存鈕只會寫入哪個區塊。 */
+  section: AssessmentSectionName;
   children: ReactNode;
 }) {
   return (
@@ -928,6 +958,8 @@ function AssessmentEditorSection({
           <p className="mt-1 text-sm leading-6 text-gray-600">{description}</p>
         </div>
         <SubmitButton
+          name="section"
+          value={section}
           pendingText="儲存中…"
           className="inline-flex min-h-10 items-center rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
         >
@@ -946,13 +978,17 @@ function CmsLevelField({
   initialCmsLevel: string | null;
   draftStorageKeyPrefix?: string;
 }) {
-  const { state: cmsLevel, setState: setCmsLevel } = useLocalDraftState(
+  const { state: cmsLevel, notice: cmsNotice, setState: setCmsLevel } = useLocalDraftState(
     draftStorageKeyPrefix ? `${draftStorageKeyPrefix}:cms-level` : null,
     initialCmsLevel ?? ''
   );
+  // 開啟編輯區當下的主檔值；儲存時只有改過才寫入，舊畫面才不會把別人剛改的 CMS 蓋回去。
+  const [cmsBase] = useState(initialCmsLevel ?? '');
 
   return (
     <section className="my-4 rounded-2xl border border-slate-200 bg-slate-50/70 p-5">
+      <DraftNotice {...cmsNotice} />
+      <input type="hidden" name="cmsBase" value={cmsBase} />
       <label className="block">
         <span className="mb-1 block text-sm font-semibold text-slate-800">CMS 等級</span>
         <input

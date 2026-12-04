@@ -1,21 +1,15 @@
+import { todayTW } from './utils';
+
 export const ATTACHMENT_PDF2_PDF_URL = '/forms/attachment-pdf2.pdf';
 export const ATTACHMENT_PDF2_PAGE_IMAGES = [
   '/forms/attachment-pdf2-page-1.png',
   '/forms/attachment-pdf2-page-2.png',
 ] as const;
 
+// 座標是第二頁底圖的百分比；日期的 top 是底線，文字底部貼齊。
 export const ATTACHMENT_PDF2_OVERLAY = {
-  signature: {
-    left: 37.1,
-    top: 46.3,
-    width: 18.8,
-    height: 5.0,
-  },
-  signedDate: {
-    left: 23.7,
-    top: 48.9,
-    width: 18.8,
-  },
+  signature: { left: 37.1, top: 44.4, width: 18.8, height: 4.6 },
+  signedDate: { left: 24, top: 50.77, width: 18.4 },
 } as const;
 
 export type AttachmentPdf2DraftState = {
@@ -26,7 +20,7 @@ export type AttachmentPdf2DraftState = {
 };
 
 function todayString() {
-  return new Date().toISOString().split('T')[0];
+  return todayTW();
 }
 
 export function createDefaultAttachmentPdf2Draft({

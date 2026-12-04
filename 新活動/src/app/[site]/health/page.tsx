@@ -9,13 +9,16 @@ import {
 } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
 import { BackLink } from '@/components/BackLink';
-import { calculateBmi, normalizeHealthHistoryElderId } from '@/lib/health-metrics';
+import { calculateBmi, hasHealthMeasurement, normalizeHealthHistoryElderId, toHealthValues } from '@/lib/health-metrics';
+import { returnFormError } from '@/lib/form-error';
+import { ActionForm } from '@/components/ActionForm';
 import { getCheckedInElderIds } from '@/lib/quick-registration';
 import { todayTW } from '@/lib/utils';
 import { SubmitButton } from '@/components/SubmitButton';
 import { createHealthRecord, deleteHealthRecord } from './actions';
 import { HealthBodyMetricsFields } from './HealthBodyMetricsFields';
 import { HealthTimeControls } from './HealthTimeControls';
+import { requirePageUser } from '@/lib/session';
 
 function parseDateInput(dateText: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dateText)) return null;
@@ -60,8 +63,10 @@ export default async function HealthPage({
     date?: string;
     slot?: string;
     saved?: string;
+    empty?: string;
   }>;
 }) {
+  await requirePageUser();
   const { site: siteId } = await params;
   const sp = await searchParams;
   const selectedDate = parseDateInput(sp.date || '') ? sp.date || todayTW() : todayTW();
@@ -126,7 +131,12 @@ export default async function HealthPage({
   const attendeeIds = new Set(getCheckedInElderIds(attendanceActivities, selectedSlot));
   const allActiveElders = allSiteElders.filter((elder) => elder.isActive);
   const elders = allActiveElders.filter((elder) => attendeeIds.has(elder.id));
-  const recordByElderId = new Map(slotRecords.map((record) => [record.elderId, record]));
+  // 歷史上的全空紀錄不算已登記。slotRecords 由新到舊，同一長者有重複列時取最新那筆，
+  // 與儲存動作更新的是同一列（Map 直接建構會讓最舊的蓋掉最新的）。
+  const recordByElderId = new Map<string, (typeof slotRecords)[number]>();
+  for (const record of slotRecords) {
+    if (hasHealthMeasurement(record) && !recordByElderId.has(record.elderId)) recordByElderId.set(record.elderId, record);
+  }
   const firstUnrecorded = elders.find((elder) => !recordByElderId.has(elder.id));
   const selectedElder =
     elders.find((elder) => elder.id === sp.elder) || firstUnrecorded || elders[0] || null;
@@ -153,8 +163,10 @@ export default async function HealthPage({
 
   async function addAction(formData: FormData) {
     'use server';
-    await createHealthRecord(siteId, formData);
+    return returnFormError(() => createHealthRecord(siteId, formData));
   }
+  // 儲存時用來分辨哪些欄位是這次真的改過的。
+  const shownValues = toHealthValues(currentRecord);
 
   return (
     <div className="safe-area-x mx-auto max-w-5xl py-4 sm:py-5">
@@ -164,6 +176,12 @@ export default async function HealthPage({
         <Heart className="h-5 w-5 text-rose-500" />
         健康紀錄
       </h1>
+
+      {sp.empty === '1' && (
+        <div role="alert" className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-800">
+          沒有輸入任何量測值或備註，這次沒有儲存。
+        </div>
+      )}
 
       {sp.saved === '1' && (
         <div className="mb-4 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-700">
@@ -232,7 +250,15 @@ export default async function HealthPage({
       ) : null}
 
       {selectedElder ? (
-        <form action={addAction} className="mb-4 rounded-2xl bg-white p-5 shadow-sm">
+        <ActionForm
+          // 換人或資料庫內容變了就重建欄位，不沿用前一次打在輸入框裡的值。
+          key={`${selectedDate}:${selectedSlot}:${selectedElder.id}:${JSON.stringify(shownValues)}`}
+          action={addAction}
+          className="mb-4 rounded-2xl bg-white p-5 shadow-sm"
+        >
+          {Object.entries(shownValues).map(([field, value]) => (
+            <input key={field} type="hidden" name={`base_${field}`} value={value ?? ''} />
+          ))}
           <input type="hidden" name="elderId" value={selectedElder.id} />
           <input type="hidden" name="date" value={selectedDate} />
           <input type="hidden" name="time" value={selectedSlot} />
@@ -274,7 +300,6 @@ export default async function HealthPage({
           </div>
 
           <HealthBodyMetricsFields
-            key={`${selectedDate}:${selectedSlot}:${selectedElder.id}`}
             defaultHeight={currentRecord?.height ? String(currentRecord.height) : undefined}
             defaultWeight={currentRecord?.weight ? String(currentRecord.weight) : undefined}
           />
@@ -298,7 +323,7 @@ export default async function HealthPage({
           >
             儲存並前往下一位
           </SubmitButton>
-        </form>
+        </ActionForm>
       ) : (
         <div className="mb-4 rounded-xl bg-white p-8 text-center text-sm text-gray-500 shadow-sm">
           {selectedDate} {selectedSlot}尚無報到的長者，請先到「快速登記」完成報到後再回來量測。
@@ -376,6 +401,7 @@ export default async function HealthPage({
         ) : (
           visibleRecords.map((record) => {
             const abnormal = hasAbnormal(record);
+            const seen = JSON.stringify(toHealthValues(record));
             const recordDate = record.date.toISOString().split('T')[0];
             const bmi = calculateBmi(
               record.weight === null ? null : Number(record.weight),
@@ -419,10 +445,10 @@ export default async function HealthPage({
                   </div>
                   {record.notes && <div className="mt-1 text-xs text-gray-500">{record.notes}</div>}
                 </div>
-                <form
+                <ActionForm
                   action={async () => {
                     'use server';
-                    await deleteHealthRecord(siteId, record.id);
+                    return returnFormError(() => deleteHealthRecord(siteId, record.id, seen));
                   }}
                 >
                   <button
@@ -432,7 +458,7 @@ export default async function HealthPage({
                   >
                     <Trash2 className="h-4 w-4" />
                   </button>
-                </form>
+                </ActionForm>
               </div>
             );
           })

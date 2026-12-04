@@ -7,6 +7,7 @@ import { writeAuditLog } from '@/lib/audit-log';
 import { getAllSites } from '@/config/sites';
 import { isValidLineReceiptCategory } from '@/lib/line-receipt-draft';
 import { assertDateNotMonthlyLocked } from '@/lib/monthly-lock-server';
+import { BILLING_TX } from '@/lib/billing-lock';
 import { prisma } from '@/lib/prisma';
 import { requireUser } from '@/lib/session';
 
@@ -52,11 +53,24 @@ export async function confirmLineReceiptDraft(draftId: string, formData: FormDat
   const type = typeInput as FinanceType;
   if (!isValidLineReceiptCategory(type, category)) throw new Error('分類格式錯誤');
 
-  await assertDateNotMonthlyLocked(siteId, date, 'finance');
-
   const result = await prisma.$transaction(async (tx) => {
-    const draft = await tx.lineReceiptDraft.findUnique({ where: { id: draftId } });
-    if (!draft || draft.status !== 'pending') throw new Error('草稿不存在或已處理');
+    await assertDateNotMonthlyLocked(tx, siteId, date, 'finance');
+
+    // 先以「仍待處理」為條件搶下草稿：兩人同時確認時，後到的會等前一筆提交後拿到 0 筆。
+    const claimed = await tx.lineReceiptDraft.updateMany({
+      where: { id: draftId, status: 'pending' },
+      data: {
+        status: 'confirmed',
+        confirmedAt: new Date(),
+        confirmedBy: user.name,
+        suggestedType: type,
+        suggestedSiteId: siteId,
+        suggestedCategory: category,
+        suggestedAmount: amount,
+      },
+    });
+    if (claimed.count === 0) throw new Error('草稿不存在或已處理');
+    const draft = await tx.lineReceiptDraft.findUniqueOrThrow({ where: { id: draftId } });
 
     const record = await tx.financeRecord.create({
       data: {
@@ -70,21 +84,8 @@ export async function confirmLineReceiptDraft(draftId: string, formData: FormDat
       },
     });
 
-    await tx.lineReceiptDraft.update({
-      where: { id: draftId },
-      data: {
-        status: 'confirmed',
-        confirmedAt: new Date(),
-        confirmedBy: user.name,
-        suggestedType: type,
-        suggestedSiteId: siteId,
-        suggestedCategory: category,
-        suggestedAmount: amount,
-      },
-    });
-
     return { draft, record };
-  });
+  }, BILLING_TX);
 
   await writeAuditLog({
     action: 'lineReceiptDraft.confirm',
@@ -114,14 +115,16 @@ export async function ignoreLineReceiptDraft(draftId: string) {
   const user = await requireUser();
   assertFinanceAdmin(user);
 
-  const draft = await prisma.lineReceiptDraft.update({
-    where: { id: draftId },
+  const claimed = await prisma.lineReceiptDraft.updateMany({
+    where: { id: draftId, status: 'pending' },
     data: {
       status: 'ignored',
       confirmedAt: new Date(),
       confirmedBy: user.name,
     },
   });
+  if (claimed.count === 0) throw new Error('草稿不存在或已處理');
+  const draft = await prisma.lineReceiptDraft.findUniqueOrThrow({ where: { id: draftId } });
 
   await writeAuditLog({
     action: 'lineReceiptDraft.ignore',

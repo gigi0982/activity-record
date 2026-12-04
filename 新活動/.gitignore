@@ -42,3 +42,9 @@ next-env.d.ts
 
 /src/generated/prisma
 .env*.local
+
+# 表單列印底圖要納入版控（上層 .gitignore 排除了 *.png）
+!/public/forms/*.png
+
+# recall plugin 的對話紀錄
+src/**/.recall/

@@ -73,7 +73,7 @@ function validateAssignDriverBody(body: AssignDriverBody): ValidatedAssignDriver
 
 // ── Flex Message：工作指派通知卡片 ───────────────────────────────────────────
 function buildAssignmentCard({ driverName, location, fee, details, date }: Omit<ValidatedAssignDriverBody, 'userId'>) {
-  const today = date ?? new Date().toLocaleDateString('zh-TW', { year: 'numeric', month: '2-digit', day: '2-digit' });
+  const today = date ?? new Date().toLocaleDateString('zh-TW', { year: 'numeric', month: '2-digit', day: '2-digit', timeZone: 'Asia/Taipei' });
   const detailLines = (details ?? '').split('\n').filter(Boolean).slice(0, 20);
 
   return {

@@ -153,6 +153,70 @@ export function calculateTransportChargeTotal(
   );
 }
 
+export type TransportDirection = 'pickup' | 'dropoff';
+
+/** 單一趟的自付額與帳務說明；previousTripCount 是本月在這一趟之前已搭的長者趟數。 */
+export function buildTransportChargeLine(input: {
+  dateText: string;
+  elderName: string;
+  direction: TransportDirection;
+  marker: string;
+  welfareStatus: unknown;
+  quota: number | null;
+  previousTripCount: number;
+}) {
+  const { welfareStatus, quota, previousTripCount } = input;
+  const amount = calculateTransportChargeForTrip(welfareStatus, quota, previousTripCount, BD03_TRANSPORT_UNIT_FEE);
+  const tripCountAfter = previousTripCount + 1;
+  const usedAfter = calculateBd03QuotaUsage(quota, tripCountAfter, BD03_TRANSPORT_UNIT_FEE);
+  const remaining = calculateBd03RemainingQuota(quota, tripCountAfter, BD03_TRANSPORT_UNIT_FEE);
+  const quotaText =
+    remaining === null
+      ? 'BD03額度未設定'
+      : `BD03剩餘 ${formatCurrency(remaining)}${remaining < 0 ? '（BD03額度不足）' : ''}`;
+  const chargeText =
+    amount === BD03_TRANSPORT_UNIT_FEE
+      ? `超過BD03可補助趟數，收全額 ${formatCurrency(BD03_TRANSPORT_UNIT_FEE)}`
+      : `BD03 ${formatCurrency(BD03_TRANSPORT_UNIT_FEE)} × ${getWelfareStatusLabel(welfareStatus)} ${Math.round(
+          getWelfareCopayRate(welfareStatus) * 100
+        )}% = ${formatCurrency(calculateTransportCopay(welfareStatus, BD03_TRANSPORT_UNIT_FEE))}`;
+  const label = input.direction === 'pickup' ? '去程' : '回程';
+  return {
+    amount,
+    description: `${input.dateText} ${input.elderName} ${label}交通自付額：${chargeText}；本月已扣 ${formatCurrency(usedAfter)}，${quotaText} ${input.marker}`,
+  };
+}
+
+/**
+ * 補登或取消較早日期的車趟後，同月較晚的車趟要依新的先後順序重算自付額
+ * （同日去程排在回程前）。tripsBefore 是這些車趟之前本月已搭的趟數。
+ */
+export function recalcLaterTransportCharges(input: {
+  elderName: string;
+  welfareStatus: unknown;
+  quota: number | null;
+  tripsBefore: number;
+  trips: { date: string; direction: TransportDirection }[];
+  markerFor: (direction: TransportDirection) => string;
+}) {
+  const ordered = [...input.trips].sort(
+    (a, b) => a.date.localeCompare(b.date) || (a.direction === b.direction ? 0 : a.direction === 'pickup' ? -1 : 1)
+  );
+  return ordered.map((trip, index) => ({
+    date: trip.date,
+    direction: trip.direction,
+    ...buildTransportChargeLine({
+      dateText: trip.date,
+      elderName: input.elderName,
+      direction: trip.direction,
+      marker: input.markerFor(trip.direction),
+      welfareStatus: input.welfareStatus,
+      quota: input.quota,
+      previousTripCount: input.tripsBefore + index,
+    }),
+  }));
+}
+
 export function formatCurrency(value: number) {
   return `$${Math.round(value).toLocaleString()}`;
 }

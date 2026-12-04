@@ -1,11 +1,35 @@
-import Link from 'next/link';
+import { redirect } from 'next/navigation';
 import { AlertTriangle, CheckCircle2, FileSearch, MessageSquare } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
-import { LineConfigurationError, LinePushError } from '@/lib/line';
-import { getDriverFacingTripNote } from '@/lib/driver-weekly-line';
-import { sendDriverWeeklyDetailToLine } from '@/app/[site]/driver-report/actions';
+import { SubmitButton } from '@/components/SubmitButton';
+import { driverPeriodLabel, getDriverFacingTripNote } from '@/lib/driver-weekly-line';
+import { getDriverConfirmBlock, respondToDriverStatement, sendDriverWeeklyDetail } from '@/lib/driver-statement';
+import { canRespondFrom, type DriverPayResponse } from '@/lib/driver-statement-state';
 
-type DriverPayAction = 'ack' | 'detail' | 'confirm' | 'issue';
+type DriverPayAction = DriverPayResponse | 'detail';
+
+const STATUS_TEXT: Record<string, string> = {
+  sent: '尚未回覆',
+  acknowledged: '已確認收悉',
+  confirmed: '已確認薪資無誤',
+  issue: '已回報異常',
+};
+
+const ACTION_TEXT: Record<DriverPayAction, string> = {
+  ack: '確認收悉',
+  confirm: '正確無誤',
+  issue: '異常回報',
+  detail: '重新發送明細到 LINE',
+};
+
+const RESULT_TEXT: Record<string, { tone: string; message: string }> = {
+  saved: { tone: 'border-emerald-200 bg-emerald-50 text-emerald-700', message: '已收到您的回覆，據點端會同步看到。' },
+  unchanged: { tone: 'border-slate-200 bg-slate-50 text-slate-700', message: '這張薪資單已有回覆，沒有做任何變更。' },
+  'detail-sent': { tone: 'border-amber-200 bg-amber-50 text-amber-700', message: '明細已重新發送到 LINE，下方也同步顯示完整內容。' },
+  'detail-failed': { tone: 'border-red-200 bg-red-50 text-red-700', message: 'LINE 明細發送失敗，下方仍可直接查看明細並確認。' },
+  stale: { tone: 'border-amber-200 bg-amber-50 text-amber-700', message: '這張薪資單的內容已更新，無法確認。請改用據點最新發送的薪資單。' },
+  duplicate: { tone: 'border-slate-200 bg-slate-50 text-slate-700', message: '本週薪資您已經確認過，不需重複確認。' },
+};
 
 type SummaryRow = {
   date: string;
@@ -34,10 +58,10 @@ export default async function DriverPayResponsePage({
   searchParams,
 }: {
   params: Promise<{ token: string }>;
-  searchParams: Promise<{ action?: string }>;
+  searchParams: Promise<{ action?: string; result?: string }>;
 }) {
   const { token } = await params;
-  const { action } = await searchParams;
+  const { action, result } = await searchParams;
   const statement = await prisma.driverWeeklyStatement.findUnique({
     where: { token },
     include: { recipient: true, site: true },
@@ -53,14 +77,34 @@ export default async function DriverPayResponsePage({
     );
   }
 
-  const statusMessage = await processAction(statement.id, token, normalizeAction(action));
-  const refreshed = await prisma.driverWeeklyStatement.findUniqueOrThrow({
-    where: { token },
-    include: { recipient: true, site: true },
-  });
+  // 開啟連結（含 LINE 預覽、重新整理、返回）只呈現資訊；按下按鈕送出才會寫入。
+  const requested = normalizeAction(action);
 
-  const summaryRows = Array.isArray(refreshed.summaryJson) ? (refreshed.summaryJson as SummaryRow[]) : [];
-  const detailRows = Array.isArray(refreshed.detailJson) ? (refreshed.detailJson as DetailRow[]) : [];
+  async function respondAction(formData: FormData) {
+    'use server';
+    const chosen = normalizeAction(String(formData.get('action') || ''));
+    let outcome = 'unchanged';
+    if (chosen === 'detail') {
+      try {
+        await sendDriverWeeklyDetail(token);
+        outcome = 'detail-sent';
+      } catch {
+        outcome = 'detail-failed';
+      }
+    } else if (chosen) {
+      outcome = await respondToDriverStatement(token, chosen);
+      if (outcome === 'saved' && chosen === 'issue') {
+        // 自動將接送明細推送給司機供核對；失敗仍可在網頁上查看。
+        await sendDriverWeeklyDetail(token).catch(() => {});
+      }
+    }
+    redirect(`/driver-pay/${token}?result=${outcome}`);
+  }
+
+  // 已過期或本週已確認過的薪資單：保留供查閱，但不能再確認。
+  const confirmBlock = await getDriverConfirmBlock(statement);
+  const summaryRows = Array.isArray(statement.summaryJson) ? (statement.summaryJson as SummaryRow[]) : [];
+  const detailRows = Array.isArray(statement.detailJson) ? (statement.detailJson as DetailRow[]) : [];
   const detailGroups = groupTripDetailsByDate(detailRows, summaryRows);
   const activeSummaryRows = summaryRows.filter((row) => row.tripCount > 0);
   const totalTripCount = summaryRows.reduce((sum, row) => sum + row.tripCount, 0);
@@ -70,15 +114,15 @@ export default async function DriverPayResponsePage({
       <div className="mx-auto max-w-3xl space-y-4">
         <div className="overflow-hidden rounded-3xl bg-white shadow-sm">
           <div className="bg-slate-900 p-6 text-white">
-            <div className="text-sm text-orange-200">{refreshed.site.name}</div>
+            <div className="text-sm text-orange-200">{statement.site.name}</div>
             <h1 className="mt-2 text-2xl font-bold">週薪摘要</h1>
             <p className="mt-1 text-sm text-slate-300">
-              {refreshed.weekStart.toISOString().split('T')[0]} ～ {refreshed.weekEnd.toISOString().split('T')[0]}
+              {driverPeriodLabel(statement.weekStart, statement.weekEnd, summaryRows)}
             </p>
             <div className="mt-5 grid gap-3 sm:grid-cols-2">
               <div className="rounded-2xl bg-white/10 p-4">
                 <div className="text-xs text-slate-300">總薪資</div>
-                <div className="mt-1 text-3xl font-bold text-orange-200">${Number(refreshed.totalFee).toLocaleString()}</div>
+                <div className="mt-1 text-3xl font-bold text-orange-200">${Number(statement.totalFee).toLocaleString()}</div>
               </div>
               <div className="rounded-2xl bg-white/10 p-4">
                 <div className="text-xs text-slate-300">總趟數</div>
@@ -88,11 +132,32 @@ export default async function DriverPayResponsePage({
           </div>
 
           <div className="p-6">
-            {statusMessage ? (
-              <div className={`mb-4 rounded-xl border px-4 py-3 text-sm ${statusMessage.tone}`}>
-                {statusMessage.icon}
-                <span className="ml-2">{statusMessage.message}</span>
+            {result && RESULT_TEXT[result] ? (
+              <div role="status" className={`mb-4 rounded-xl border px-4 py-3 text-sm ${RESULT_TEXT[result].tone}`}>
+                {RESULT_TEXT[result].message}
               </div>
+            ) : null}
+            <div className="mb-4 text-sm text-gray-600">
+              目前狀態：<span className="font-semibold text-gray-900">{STATUS_TEXT[statement.status]}</span>
+            </div>
+            {confirmBlock && result !== confirmBlock ? (
+              <div role="alert" className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+                {confirmBlock === 'duplicate'
+                  ? '本週薪資您已經確認過，這張僅供查閱。'
+                  : '這張薪資單已過期：發送後車趟或費率有異動，或本週已用另一個金額確認。僅供查閱，無法確認；請以據點最新發送的薪資單為準。'}
+              </div>
+            ) : null}
+            {requested && (requested === 'detail' || (canRespondFrom(statement.status, requested) && !(confirmBlock && requested === 'confirm'))) ? (
+              <form action={respondAction} className="mb-4 rounded-2xl border border-sky-200 bg-sky-50 p-4">
+                <input type="hidden" name="action" value={requested} />
+                <p className="mb-3 text-sm text-sky-800">尚未送出，請按下方按鈕完成。</p>
+                <SubmitButton
+                  pendingText="送出中…"
+                  className="w-full rounded-xl bg-sky-600 px-4 py-3 text-base font-bold text-white hover:bg-sky-700 disabled:opacity-60"
+                >
+                  {ACTION_TEXT[requested]}
+                </SubmitButton>
+              </form>
             ) : null}
 
             {activeSummaryRows.length === 0 ? (
@@ -172,111 +237,44 @@ export default async function DriverPayResponsePage({
           </div>
 
           <div className="mt-5 grid gap-3 sm:grid-cols-2">
-            <Link
-              href={`/driver-pay/${token}?action=confirm`}
-              className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-sm font-semibold text-white hover:bg-emerald-700"
-            >
-              <CheckCircle2 className="h-4 w-4" />
-              ✅ 正確無誤
-            </Link>
-            <Link
-              href={`/driver-pay/${token}?action=issue`}
-              className="inline-flex items-center justify-center gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-700 hover:bg-red-100"
-            >
-              <AlertTriangle className="h-4 w-4" />
-              ⚠️ 異常回報
-            </Link>
+            <form action={respondAction}>
+              <input type="hidden" name="action" value="confirm" />
+              <SubmitButton
+                pendingText="送出中…"
+                disabled={!canRespondFrom(statement.status, 'confirm') || Boolean(confirmBlock)}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-40"
+              >
+                <CheckCircle2 className="h-4 w-4" />
+                ✅ 正確無誤
+              </SubmitButton>
+            </form>
+            <form action={respondAction}>
+              <input type="hidden" name="action" value="issue" />
+              <SubmitButton
+                pendingText="送出中…"
+                disabled={!canRespondFrom(statement.status, 'issue')}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-700 hover:bg-red-100 disabled:opacity-40"
+              >
+                <AlertTriangle className="h-4 w-4" />
+                ⚠️ 異常回報
+              </SubmitButton>
+            </form>
           </div>
 
-          <div className="mt-3 text-center">
-            <Link
-              href={`/driver-pay/${token}?action=detail`}
-              className="inline-flex items-center gap-2 text-sm font-medium text-sky-700 hover:text-sky-800"
+          <form action={respondAction} className="mt-3 text-center">
+            <input type="hidden" name="action" value="detail" />
+            <SubmitButton
+              pendingText="發送中…"
+              className="inline-flex items-center gap-2 text-sm font-medium text-sky-700 hover:text-sky-800 disabled:opacity-60"
             >
               <MessageSquare className="h-4 w-4" />
               重新發送明細到 LINE
-            </Link>
-          </div>
+            </SubmitButton>
+          </form>
         </div>
       </div>
     </div>
   );
-}
-
-async function processAction(statementId: string, token: string, action: DriverPayAction | null) {
-  if (!action) return null;
-
-  if (action === 'ack') {
-    await prisma.driverWeeklyStatement.update({
-      where: { id: statementId },
-      data: {
-        status: 'acknowledged',
-        respondedAt: new Date(),
-        responseNote: '司機已確認收悉週薪卡片',
-      },
-    });
-    return {
-      tone: 'border-sky-200 bg-sky-50 text-sky-700',
-      icon: <CheckCircle2 className="inline h-4 w-4" />,
-      message: '已記錄為「確認收悉」，如需細項可再查看下方明細。',
-    };
-  }
-
-  if (action === 'detail') {
-    try {
-      await sendDriverWeeklyDetailToLine(token);
-      return {
-        tone: 'border-amber-200 bg-amber-50 text-amber-700',
-        icon: <MessageSquare className="inline h-4 w-4" />,
-        message: '明細已重新發送到 LINE，下方也同步顯示完整內容。',
-      };
-    } catch (error) {
-      return {
-        tone: 'border-red-200 bg-red-50 text-red-700',
-        icon: <AlertTriangle className="inline h-4 w-4" />,
-        message:
-          error instanceof LineConfigurationError || error instanceof LinePushError
-            ? 'LINE 明細發送失敗，下方仍可直接查看明細並確認。'
-            : '無法重新發送明細，下方仍可直接查看明細並確認。',
-      };
-    }
-  }
-
-  if (action === 'confirm') {
-    await prisma.driverWeeklyStatement.update({
-      where: { id: statementId },
-      data: {
-        status: 'confirmed',
-        respondedAt: new Date(),
-        responseNote: '司機確認薪資無誤',
-      },
-    });
-    return {
-      tone: 'border-emerald-200 bg-emerald-50 text-emerald-700',
-      icon: <CheckCircle2 className="inline h-4 w-4" />,
-      message: '已收到「確認無誤」，據點端會同步看到這筆回覆。',
-    };
-  }
-
-  await prisma.driverWeeklyStatement.update({
-    where: { id: statementId },
-    data: {
-      status: 'issue',
-      respondedAt: new Date(),
-      responseNote: '司機回報薪資異常，請核對',
-    },
-  });
-  // 自動將接送明細推送給司機，供對照核對
-  try {
-    await sendDriverWeeklyDetailToLine(token);
-  } catch {
-    // 靜默失敗：網頁上仍可查看明細
-  }
-  return {
-    tone: 'border-red-200 bg-red-50 text-red-700',
-    icon: <AlertTriangle className="inline h-4 w-4" />,
-    message: '已標記為「⚠️ 異常回報」，本週接送名單已發送到您的 LINE，請核對後聯繫管理員。',
-  };
 }
 
 function normalizeAction(value: string | undefined): DriverPayAction | null {

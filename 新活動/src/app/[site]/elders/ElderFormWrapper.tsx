@@ -1,13 +1,21 @@
 'use client';
 
 import { RotateCcw, Save } from 'lucide-react';
-import { useActionState, useEffect, useRef } from 'react';
-import { clearDraftGroup } from './assessment-draft';
+import { Fragment, useActionState, useEffect, useRef } from 'react';
+import { clearDraftGroup, clearDraftKeys } from './assessment-draft';
+import { ASSESSMENT_DRAFT_SUFFIXES, type AssessmentSectionName } from './assessment-sections';
 
 type FormState = {
   errorMessage: string | null;
   responseId: number;
+  /** 這次送出的是哪個儲存區塊（表單裡的 section 欄位）。 */
+  section: string;
+  /** 成功儲存的次數。 */
+  savedCount: number;
 };
+
+/** 使用者已確認離開；同一頁的其他表單（關懷訪視清單）一併放行，不再各問一次。 */
+const DISCARD_EVENT = 'elder-form:discard';
 
 function isSubmitControl(target: EventTarget | null): target is HTMLButtonElement | HTMLInputElement {
   return (
@@ -20,23 +28,39 @@ export function ElderFormWrapper({
   children,
   action,
   draftStorageKeyPrefix,
+  onSaved,
+  resetOnSave,
 }: {
   children: React.ReactNode;
-  action: (formData: FormData) => Promise<void>;
+  /** 預期內的失敗（例如資料已被別人更新）用回傳 errorMessage 的方式，不要用丟錯，正式環境丟錯的訊息會被遮蔽。 */
+  action: (formData: FormData) => Promise<void | { errorMessage?: string }>;
   draftStorageKeyPrefix?: string;
+  /** 儲存成功後呼叫；上層可據此重新載入表單，讓畫面改用剛存下的最新資料。 */
+  onSaved?: () => void;
+  /** 成功儲存後重建欄位，讓紀錄列帶著剛存下的內容；沒有 onSaved 可用的伺服器頁面用這個。 */
+  resetOnSave?: boolean;
 }) {
   const allowSubmitRef = useRef(false);
   const handledResponseIdRef = useRef(0);
   const hasUnsavedChangesRef = useRef(false);
   const isSubmittingRef = useRef(false);
+  const saveFailedRef = useRef(false);
+  const formRef = useRef<HTMLFormElement | null>(null);
   const errorAlertRef = useRef<HTMLDivElement | null>(null);
   const [formState, formAction] = useActionState(
     async (prevState: FormState, formData: FormData): Promise<FormState> => {
+      const section = String(formData.get('section') || 'all');
       try {
-        await action(formData);
+        const result = await action(formData);
+        saveFailedRef.current = Boolean(result && result.errorMessage);
+        if (result && result.errorMessage) {
+          return { ...prevState, errorMessage: result.errorMessage, responseId: prevState.responseId + 1, section };
+        }
         return {
           errorMessage: null,
           responseId: prevState.responseId + 1,
+          section,
+          savedCount: prevState.savedCount + 1,
         };
       } catch (e) {
         // Re-throw Next.js internal errors (redirect, not-found, etc.)
@@ -50,13 +74,17 @@ export function ElderFormWrapper({
         ) {
           throw e;
         }
+        // 走到這裡的是網路中斷或系統錯誤，訊息是英文或在正式環境被遮蔽，不拿來顯示。
+        saveFailedRef.current = true;
         return {
-          errorMessage: e instanceof Error ? e.message : '儲存失敗，請重試。',
+          ...prevState,
+          errorMessage: '儲存失敗，請確認網路連線或重新登入後再試。若是新增資料，重送前請先確認是否已經建立。',
           responseId: prevState.responseId + 1,
+          section,
         };
       }
     },
-    { errorMessage: null, responseId: 0 }
+    { errorMessage: null, responseId: 0, section: 'all', savedCount: 0 }
   );
 
   useEffect(() => {
@@ -66,9 +94,12 @@ export function ElderFormWrapper({
 
     if (!formState.errorMessage) {
       if (draftStorageKeyPrefix) {
-        clearDraftGroup(draftStorageKeyPrefix);
+        // 只清掉剛儲存區塊的草稿（'all' 是全部）；其他區塊的草稿和還沒處理的舊草稿提示要留著。
+        const suffixes = ASSESSMENT_DRAFT_SUFFIXES[formState.section as AssessmentSectionName];
+        clearDraftKeys(draftStorageKeyPrefix, suffixes ?? Object.values(ASSESSMENT_DRAFT_SUFFIXES).flat());
       }
       hasUnsavedChangesRef.current = false;
+      onSaved?.();
       return;
     }
 
@@ -76,9 +107,18 @@ export function ElderFormWrapper({
     window.requestAnimationFrame(() => {
       errorAlertRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' });
     });
-  }, [draftStorageKeyPrefix, formState.errorMessage, formState.responseId]);
+  }, [draftStorageKeyPrefix, formState.errorMessage, formState.responseId, formState.section, onSaved]);
 
   useEffect(() => {
+    const leaveMessage = draftStorageKeyPrefix
+      ? '評估資料尚未按「儲存評估紀錄」，確定要離開這個畫面嗎？草稿會保存在這台裝置。'
+      : '剛填的內容尚未儲存，離開後不會保留。確定要離開這個畫面嗎？';
+    // React 在 form action 結束後會重設表單；儲存失敗時擋下來，剛填的內容才不會消失。
+    // 重設發生在 React commit 期間，onReset 收不到，所以用原生事件。
+    const form = formRef.current;
+    const keepInputAfterFailure = (event: Event) => {
+      if (saveFailedRef.current) event.preventDefault();
+    };
     const discardUnsavedState = () => {
       hasUnsavedChangesRef.current = false;
       isSubmittingRef.current = false;
@@ -103,7 +143,7 @@ export function ElderFormWrapper({
       const currentUrl = new URL(window.location.href);
       if (nextUrl.href === currentUrl.href) return;
 
-      const shouldLeave = window.confirm('評估資料尚未按「儲存評估紀錄」，確定要離開這個畫面嗎？草稿會保存在這台裝置。');
+      const shouldLeave = window.confirm(leaveMessage);
       if (!shouldLeave) {
         event.preventDefault();
         event.stopPropagation();
@@ -112,25 +152,29 @@ export function ElderFormWrapper({
 
       event.preventDefault();
       event.stopPropagation();
-      discardUnsavedState();
+      window.dispatchEvent(new Event(DISCARD_EVENT));
       window.location.assign(nextUrl.href);
     };
     const handlePopState = () => {
       if (!hasUnsavedChangesRef.current || isSubmittingRef.current) return;
 
-      const shouldLeave = window.confirm('評估資料尚未按「儲存評估紀錄」，確定要離開這個畫面嗎？草稿會保存在這台裝置。');
+      const shouldLeave = window.confirm(leaveMessage);
       if (shouldLeave) {
-        discardUnsavedState();
+        window.dispatchEvent(new Event(DISCARD_EVENT));
         return;
       }
 
       window.history.forward();
     };
 
+    form?.addEventListener('reset', keepInputAfterFailure);
+    window.addEventListener(DISCARD_EVENT, discardUnsavedState);
     window.addEventListener('beforeunload', handleBeforeUnload);
     document.addEventListener('click', handleDocumentClick, true);
     window.addEventListener('popstate', handlePopState);
     return () => {
+      form?.removeEventListener('reset', keepInputAfterFailure);
+      window.removeEventListener(DISCARD_EVENT, discardUnsavedState);
       window.removeEventListener('beforeunload', handleBeforeUnload);
       document.removeEventListener('click', handleDocumentClick, true);
       window.removeEventListener('popstate', handlePopState);
@@ -173,6 +217,7 @@ export function ElderFormWrapper({
 
   return (
     <form
+      ref={formRef}
       action={formAction}
       noValidate
       onKeyDown={handleKeyDown}
@@ -213,10 +258,14 @@ export function ElderFormWrapper({
           className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700"
         >
           ⚠️ {formState.errorMessage}
-          <div className="mt-1 text-xs text-red-600">請修正上方提示後再按一次儲存；若要先離開，草稿仍會保存在這台裝置。</div>
+          <div className="mt-1 text-xs text-red-600">
+            {draftStorageKeyPrefix
+              ? '請依上方提示處理後再按一次儲存；若要先離開，草稿仍會保存在這台裝置。'
+              : '剛填的內容仍在畫面上，依上方提示處理後再按一次儲存；離開此頁就不會保留。'}
+          </div>
         </div>
       ) : null}
-      {children}
+      <Fragment key={resetOnSave ? formState.savedCount : 0}>{children}</Fragment>
     </form>
   );
 }

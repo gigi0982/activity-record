@@ -4,19 +4,30 @@ export function formatDate(date: Date | string): string {
   return d.toISOString().split('T')[0];
 }
 
-/** 取得今天日期（台北時區） */
-export function todayTW(): string {
-  const now = new Date();
-  const taipei = new Date(now.getTime() + (8 * 60 - now.getTimezoneOffset()) * 60000);
-  return taipei.toISOString().split('T')[0];
+/** 台灣業務日期（YYYY-MM-DD）。台灣沒有日光節約時間，固定 UTC+8，結果與主機時區無關。 */
+export function todayTW(now = new Date()): string {
+  return new Date(now.getTime() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
 }
 
-/** 取得當月起迄 */
+/** 台灣今天的 UTC 午夜，可直接與 @db.Date 欄位及「只看日期」的計算比較。 */
+export function todayTWDate(now = new Date()): Date {
+  return new Date(`${todayTW(now)}T00:00:00.000Z`);
+}
+
+/** 取得當月起迄（UTC 午夜，對應 @db.Date 欄位） */
 export function getMonthRange(ym: string): { start: Date; end: Date } {
   const [year, month] = ym.split('-').map(Number);
   return {
-    start: new Date(year, month - 1, 1),
-    end: new Date(year, month, 1),
+    start: new Date(Date.UTC(year, month - 1, 1)),
+    end: new Date(Date.UTC(year, month, 1)),
+  };
+}
+
+export function getQuarterRange(year: number, quarter: number): { start: Date; end: Date } {
+  const startMonth = (quarter - 1) * 3;
+  return {
+    start: new Date(Date.UTC(year, startMonth, 1)),
+    end: new Date(Date.UTC(year, startMonth + 3, 1)),
   };
 }
 
@@ -40,8 +51,8 @@ export function getWeekRange(week: string): { start: Date; end: Date; displayEnd
   };
 }
 
-export function getCurrentWeekInput(referenceDate = new Date()) {
-  const date = new Date(Date.UTC(referenceDate.getFullYear(), referenceDate.getMonth(), referenceDate.getDate()));
+export function getCurrentWeekInput(referenceDate = todayTWDate()) {
+  const date = new Date(Date.UTC(referenceDate.getUTCFullYear(), referenceDate.getUTCMonth(), referenceDate.getUTCDate()));
   const day = date.getUTCDay() || 7;
   date.setUTCDate(date.getUTCDate() + 4 - day);
   const yearStart = new Date(Date.UTC(date.getUTCFullYear(), 0, 1));

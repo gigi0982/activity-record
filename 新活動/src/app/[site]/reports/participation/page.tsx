@@ -1,8 +1,10 @@
 import { BarChart3, Search, Sparkles, Table2 } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
 import { BackLink } from '@/components/BackLink';
-import { getQuickParticipantStatus } from '@/lib/quick-registration';
-import { getMonthRange } from '@/lib/utils';
+import { getQuickParticipantStatus, isAttendedParticipant } from '@/lib/quick-registration';
+import { getMonthRange, todayTW } from '@/lib/utils';
+import { requirePageUser } from '@/lib/session';
+import { namesMissingIntakeDate, wasServedBetween } from '@/lib/elder-closure';
 
 type Metric = {
   elderId: string;
@@ -20,10 +22,6 @@ type Metric = {
   pendingCount: number;
   latestDate: string | null;
 };
-
-function formatMonth(date: Date) {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
-}
 
 function formatDate(date: Date) {
   return date.toISOString().split('T')[0];
@@ -69,23 +67,26 @@ export default async function ParticipationReportPage({
   params: Promise<{ site: string }>;
   searchParams: Promise<{ month?: string; elderId?: string; topic?: string }>;
 }) {
+  await requirePageUser();
   const { site: siteId } = await params;
   const sp = await searchParams;
-  const now = new Date();
-  const month = sp.month || formatMonth(now);
+  const month = sp.month || todayTW().slice(0, 7);
   const selectedElderId = sp.elderId || 'all';
   const selectedTopic = sp.topic || 'all';
   const { start, end } = getMonthRange(month);
 
   const [elders, activities] = await Promise.all([
     prisma.elder.findMany({
-      where: { siteId, isActive: true },
-      select: { id: true, name: true },
+      // 當月有出席紀錄的結案者也要列入，人次才會和季報一致。
+      where: { siteId, OR: [{ isActive: true }, { participants: { some: { activity: { siteId, date: { gte: start, lt: end } } } } }] },
+      select: { id: true, name: true, intakeDate: true, closureDate: true, createdAt: true, serviceHistory: true },
       orderBy: { name: 'asc' },
     }),
     prisma.activity.findMany({
       where: { siteId, date: { gte: start, lt: end } },
-      include: {
+      select: {
+        date: true,
+        topic: true,
         participants: {
           select: {
             elderId: true,
@@ -107,11 +108,6 @@ export default async function ParticipationReportPage({
   const filteredElders =
     selectedElderId === 'all' ? elders : elders.filter((elder) => elder.id === selectedElderId);
 
-  const sessionsByTopic = new Map<string, number>();
-  for (const activity of activities) {
-    sessionsByTopic.set(activity.topic, (sessionsByTopic.get(activity.topic) || 0) + 1);
-  }
-
   const metrics = new Map<string, Metric>();
   for (const elder of filteredElders) {
     for (const topic of filteredTopics) {
@@ -119,7 +115,12 @@ export default async function ParticipationReportPage({
         elderId: elder.id,
         elderName: elder.name,
         topic,
-        totalSessions: sessionsByTopic.get(topic) || 0,
+        // 收案前、結案後的場次不算進分母；名單上有這位長者的場次一定算。
+        totalSessions: activities.filter((activity) => {
+          if (activity.topic !== topic) return false;
+          const day = formatDate(activity.date);
+          return activity.participants.some((participant) => participant.elderId === elder.id) || wasServedBetween(elder, day, day);
+        }).length,
         attended: 0,
         focusTotal: 0,
         focusCount: 0,
@@ -141,11 +142,12 @@ export default async function ParticipationReportPage({
       const metric = metrics.get(`${participant.elderId}:${activity.topic}`);
       if (!metric) continue;
 
-      metric.attended += 1;
-      metric.latestDate = dateText;
       const quickStatus = getQuickParticipantStatus(participant.notes);
       if (quickStatus === 'unpaid') metric.unpaidCount += 1;
       if (quickStatus === 'pending') metric.pendingCount += 1;
+      if (!isAttendedParticipant(participant.notes)) continue;
+      metric.attended += 1;
+      metric.latestDate = dateText;
       if (participant.focusScore) {
         metric.focusTotal += participant.focusScore;
         metric.focusCount += 1;
@@ -188,6 +190,7 @@ export default async function ParticipationReportPage({
     return row.attended > 0 && (rate < 50 || (performance !== null && performance < 3));
   });
   const topRows = rows.slice(0, 5);
+  const missingIntakeNames = namesMissingIntakeDate(elders, formatDate(start));
 
   return (
     <div className="mx-auto max-w-6xl p-4">
@@ -202,6 +205,11 @@ export default async function ParticipationReportPage({
         <p className="mt-2 text-sm text-indigo-50">
           依月份、長者與活動主題分析出席率、參與頻率與專注/人際/注意力表現。
         </p>
+        {missingIntakeNames.length > 0 && (
+          <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
+            {missingIntakeNames.length} 位未填收案日期，場次暫以建檔日期起算：{missingIntakeNames.join('、')}
+          </p>
+        )}
       </div>
 
       <form className="mb-4 grid gap-3 rounded-xl bg-white p-4 shadow-sm md:grid-cols-[1fr_1fr_1fr_auto]">
@@ -324,7 +332,7 @@ export default async function ParticipationReportPage({
                           {attendanceLabel(rate)} · {performanceLabel(performance)}
                           {(row.unpaidCount > 0 || row.pendingCount > 0) && (
                             <span className="ml-1 text-amber-700">
-                              （欠卡 {row.unpaidCount}、暫存 {row.pendingCount}）
+                              （欠卡 {row.unpaidCount}、待確認 {row.pendingCount}，待確認不計出席）
                             </span>
                           )}
                         </td>

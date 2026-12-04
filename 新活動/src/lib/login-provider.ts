@@ -1,5 +1,5 @@
 import { prisma } from '@/lib/prisma';
-import { verifyPassword, verifyTrustedDeviceToken, type SessionUser } from '@/lib/auth';
+import { sessionVersion, verifyPassword, verifyTrustedDeviceToken, type SessionUser } from '@/lib/auth';
 import {
   requiresMandatoryTwoFactor,
   evaluateLoginLock,
@@ -20,6 +20,7 @@ export type LoginFailureReason =
 export interface LoginResult {
   success: boolean;
   user?: SessionUser;
+  sessionVersion?: string;
   message?: string;
   failureReason?: LoginFailureReason;
   retryAfterSeconds?: number;
@@ -183,6 +184,7 @@ async function loginWithLocal(
   return {
     success: true,
     user: sessionUser,
+    sessionVersion: sessionVersion(user.passwordHash),
     twoFactorRequired: false,
     trustedDeviceEligible: shouldUseTwoFactor,
     trustedDeviceUsed,
@@ -287,6 +289,7 @@ async function loginWithSupabase(
   return {
     success: true,
     user: sessionUser,
+    sessionVersion: sessionVersion(row.password_hash),
     twoFactorRequired: false,
     trustedDeviceEligible: shouldUseTwoFactor,
     trustedDeviceUsed,

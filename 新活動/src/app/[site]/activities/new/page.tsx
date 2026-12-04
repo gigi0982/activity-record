@@ -5,8 +5,11 @@ import { BackLink } from '@/components/BackLink';
 import { QUICK_AUTO_CREATED_BY, AM_LABEL, PM_LABEL, getQuickParticipantStatus } from '@/lib/quick-registration';
 import { createActivity } from '../actions';
 import { ActivityForm } from '@/components/ActivityForm';
+import { requirePageUser } from '@/lib/session';
+import { returnFormError } from '@/lib/form-error';
 
 export default async function NewActivityPage({ params }: { params: Promise<{ site: string }> }) {
+  await requirePageUser();
   const { site: siteId } = await params;
   const today = todayTW(); // YYYY-MM-DD
   const [year, month, day] = today.split('-').map(Number);
@@ -30,11 +33,11 @@ export default async function NewActivityPage({ params }: { params: Promise<{ si
     }),
     prisma.activity.findFirst({
       where: { siteId, date: todayDate, time: AM_LABEL, createdBy: QUICK_AUTO_CREATED_BY },
-      include: { participants: { select: { elderId: true, notes: true } } },
+      select: { participants: { select: { elderId: true, notes: true } } },
     }),
     prisma.activity.findFirst({
       where: { siteId, date: todayDate, time: PM_LABEL, createdBy: QUICK_AUTO_CREATED_BY },
-      include: { participants: { select: { elderId: true, notes: true } } },
+      select: { participants: { select: { elderId: true, notes: true } } },
     }),
     prisma.schedule.findMany({
       where: { siteId, isActive: true },
@@ -55,7 +58,7 @@ export default async function NewActivityPage({ params }: { params: Promise<{ si
 
   async function action(formData: FormData) {
     'use server';
-    await createActivity(siteId, formData);
+    return returnFormError(() => createActivity(siteId, formData));
   }
 
   return (

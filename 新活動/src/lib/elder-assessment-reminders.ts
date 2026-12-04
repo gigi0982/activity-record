@@ -1,4 +1,5 @@
 import { formatDateInput, parseDateInput, startOfUtcDay } from './date-utils';
+import { todayTWDate } from './utils';
 
 export const ASSESSMENT_FREQUENCY_MONTHS = 6;
 
@@ -49,7 +50,7 @@ function normalizeDateString(value: Date | string | null | undefined) {
 export function getAssessmentFrequencyReminder({
   latestAssessedAt,
   fallbackDate,
-  referenceDate = new Date(),
+  referenceDate = todayTWDate(),
   intervalMonths = ASSESSMENT_FREQUENCY_MONTHS,
 }: {
   latestAssessedAt: Date | string | null | undefined;
@@ -91,7 +92,7 @@ export function buildAssessmentFrequencyReminders({
   intakeDate,
   createdAt,
   items,
-  referenceDate = new Date(),
+  referenceDate = todayTWDate(),
 }: {
   elderId: string;
   elderName: string;

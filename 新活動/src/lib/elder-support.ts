@@ -1,4 +1,5 @@
 import { formatDateInput, startOfUtcDay } from './date-utils';
+import { todayTWDate } from './utils';
 
 export const DIAGNOSIS_CERTIFICATE_REMINDER_DAYS = 30;
 
@@ -24,7 +25,7 @@ export function getCertificateExpiryDate(documentDate: Date | string): Date {
 export function getCertificateReminder(
   documentDate: Date | string,
   reminderDays = DIAGNOSIS_CERTIFICATE_REMINDER_DAYS,
-  referenceDate = new Date()
+  referenceDate = todayTWDate()
 ) {
   const expiresAt = getCertificateExpiryDate(documentDate);
   const today = startOfUtcDay(referenceDate);

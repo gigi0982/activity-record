@@ -8,12 +8,17 @@ import {
   QUICK_AUTO_DRIVER_NOTE,
   buildQuickRegistrationRows,
   buildQuickSlotStatusMap,
+  countQuickElderTripsBefore,
   type QuickSlotStatus,
-  isQuickElderTransportTrip,
 } from '@/lib/quick-registration';
-import { buildQuickMealSourceLabels } from '@/lib/meal-vendors';
+import { buildQuickMealSourceLabels, buildReconciliationMealSourceLabels } from '@/lib/meal-vendors';
 import { calculateBd03Usage, BD03_TRANSPORT_UNIT_FEE } from '@/lib/transport-billing';
-import { formatDate, getMonthRange, todayTW } from '@/lib/utils';
+import { getMonthRange, todayTW } from '@/lib/utils';
+import { getBd03QuotasForMonth } from '@/lib/bd03-quota-server';
+import { requirePageUser } from '@/lib/session';
+import { returnFormError } from '@/lib/form-error';
+import { loadQuickDay } from '@/lib/quick-day';
+import { ActionForm } from '@/components/ActionForm';
 import { SubmitButton } from '@/components/SubmitButton';
 import { QuickDateNavigator } from './QuickDateNavigator';
 import { QuickRegistrationRows, type QuickRegistrationRow } from './QuickRegistrationRows';
@@ -42,8 +47,9 @@ export default async function QuickPage({
   searchParams,
 }: {
   params: Promise<{ site: string }>;
-  searchParams: Promise<{ saved?: string; date?: string }>;
+  searchParams: Promise<{ saved?: string; date?: string; v?: string }>;
 }) {
+  await requirePageUser();
   const { site: siteId } = await params;
   const sp = await searchParams;
   const requestedDate = sp.date || todayTW();
@@ -53,12 +59,21 @@ export default async function QuickPage({
   if (!queryDate) throw new Error('日期格式錯誤');
   const monthRange = getMonthRange(selectedDate.slice(0, 7));
 
-  const [elders, activities, driverTrips, monthlyDriverTrips, autoFinanceRecords, mealVendors] = await Promise.all([
+  const [elders, day, monthlyDriverTrips, allMealVendors] = await Promise.all([
     prisma.elder.findMany({
-      where: { siteId, isActive: true },
+      where: {
+        siteId,
+        OR: [
+          { isActive: true },
+          // 已結案但當天有紀錄的長者仍要列出，才能保留與更正歷史資料。
+          { participants: { some: { activity: { siteId, date: queryDate, time: { in: [AM_LABEL, PM_LABEL] } } } } },
+          { driverTrips: { some: { siteId, date: queryDate } } },
+        ],
+      },
       select: {
         id: true,
         name: true,
+        isActive: true,
         isSelfFunded: true,
         isForeign: true,
         bd03Quota: true,
@@ -66,19 +81,7 @@ export default async function QuickPage({
       },
       orderBy: { name: 'asc' },
     }),
-    prisma.activity.findMany({
-      where: { siteId, date: queryDate, time: { in: [AM_LABEL, PM_LABEL] } },
-      include: { participants: { select: { elderId: true, notes: true } } },
-      orderBy: { createdAt: 'desc' },
-    }),
-    prisma.driverTrip.findMany({
-      where: {
-        siteId,
-        date: queryDate,
-        notes: { startsWith: QUICK_AUTO_DRIVER_NOTE },
-      },
-      select: { elderId: true, direction: true, notes: true },
-    }),
+    loadQuickDay(prisma, siteId, queryDate),
     prisma.driverTrip.findMany({
       where: {
         siteId,
@@ -87,21 +90,14 @@ export default async function QuickPage({
       },
       select: { elderId: true, direction: true, notes: true, date: true },
     }),
-    prisma.financeRecord.findMany({
-      where: {
-        siteId,
-        date: queryDate,
-        createdBy: QUICK_AUTO_CREATED_BY,
-        category: { in: ['餐費收入', '外傭餐費收入', '自費活動費'] },
-      },
-      select: { description: true },
-    }),
     prisma.mealVendor.findMany({
-      where: { siteId, isActive: true },
-      select: { id: true, name: true, kind: true },
+      where: { siteId },
+      select: { id: true, name: true, kind: true, isActive: true },
       orderBy: { name: 'asc' },
     }),
   ]);
+  const { activities, driverTrips, autoFinanceRecords } = day;
+  const mealVendors = allMealVendors.filter((vendor) => vendor.isActive);
 
   const elderMealSourceLabels = buildQuickMealSourceLabels(
     mealVendors.filter((vendor) => vendor.kind === 'elder'),
@@ -109,6 +105,16 @@ export default async function QuickPage({
   );
   const caregiverMealSourceLabels = buildQuickMealSourceLabels(
     mealVendors.filter((vendor) => vendor.kind === 'caregiver'),
+    siteId
+  );
+
+  // 停用廠商不能新選，但已經登記過的來源要看得到、存得回去。
+  const retiredElderSourceLabels = buildReconciliationMealSourceLabels(
+    allMealVendors.filter((vendor) => vendor.kind === 'elder'),
+    siteId
+  );
+  const retiredCaregiverSourceLabels = buildReconciliationMealSourceLabels(
+    allMealVendors.filter((vendor) => vendor.kind === 'caregiver'),
     siteId
   );
 
@@ -125,7 +131,9 @@ export default async function QuickPage({
   const nonBillingCount =
     countStatuses(amStatuses, 'unpaid') +
     countStatuses(pmStatuses, 'unpaid');
-  const baseMonthlyBd03Trips = countMonthlyBd03Trips(monthlyDriverTrips, selectedDate);
+  const baseMonthlyBd03Trips = countQuickElderTripsBefore(monthlyDriverTrips, selectedDate);
+  const bd03Quotas = await getBd03QuotasForMonth(elders, selectedDate.slice(0, 7));
+  const closedElderIds = elders.filter((elder) => !elder.isActive).map((elder) => elder.id);
   const baseBd03UsedByElderId = new Map(
     elders.map((elder) => [
       elder.id,
@@ -135,7 +143,7 @@ export default async function QuickPage({
   const quickRows: QuickRegistrationRow[] = buildQuickRegistrationRows({
     elders: elders.map((elder) => ({
       ...elder,
-      bd03Quota: elder.bd03Quota === null ? null : Number(elder.bd03Quota),
+      bd03Quota: bd03Quotas.get(elder.id) ?? null,
     })),
     activities,
     driverTrips,
@@ -157,21 +165,27 @@ export default async function QuickPage({
 
   async function action(formData: FormData) {
     'use server';
-    await saveQuickAttendance(siteId, formData);
+    return returnFormError(() => saveQuickAttendance(siteId, formData));
   }
+  const topicAM = amActivity?.topic || '快速活動';
+  const topicPM = pmActivity?.topic || '快速活動';
 
   return (
     <div className="safe-area-x mx-auto max-w-[1500px] py-2 pb-24">
       <BackLink href={`/${siteId}`} className="mb-3">返回</BackLink>
 
-      {sp.saved === '1' && (
+      {sp.saved !== undefined && (
         <div className="mb-3 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-base font-semibold text-emerald-700">
           <CheckCircle2 className="w-4 h-4" />
-          已同步活動紀錄、月結收支與司機趟次。
+          {sp.saved === '0'
+            ? '沒有調整任何長者，僅更新活動主題。'
+            : `已同步 ${sp.saved} 位長者的活動紀錄、月結收支與司機趟次。`}
         </div>
       )}
 
-      <form action={action} className="space-y-3">
+      <ActionForm key={`${selectedDate}:${sp.v ?? ''}`} action={action} className="space-y-3">
+        <input type="hidden" name="topicBaseAM" value={topicAM} />
+        <input type="hidden" name="topicBasePM" value={topicPM} />
         <section className="sticky top-0 z-30 rounded-2xl border border-blue-100 bg-white/95 p-2 shadow-md shadow-blue-100/50 backdrop-blur">
           <div className="flex flex-col gap-2 xl:flex-row xl:items-end">
             <div className="rounded-xl bg-blue-600 px-4 py-2.5 text-white xl:w-56">
@@ -190,7 +204,7 @@ export default async function QuickPage({
               <span className="mb-1 block text-sm font-bold text-gray-700">上午活動主題</span>
               <input
                 name="topicAM"
-                defaultValue={amActivity?.topic || '快速活動'}
+                defaultValue={topicAM}
                 className="w-full rounded-xl border border-gray-300 px-4 py-2.5 text-base font-semibold"
               />
             </label>
@@ -198,7 +212,7 @@ export default async function QuickPage({
               <span className="mb-1 block text-sm font-bold text-gray-700">下午活動主題</span>
               <input
                 name="topicPM"
-                defaultValue={pmActivity?.topic || '快速活動'}
+                defaultValue={topicPM}
                 className="w-full rounded-xl border border-gray-300 px-4 py-2.5 text-base font-semibold"
               />
             </label>
@@ -230,6 +244,10 @@ export default async function QuickPage({
               「欠卡」只帶入活動紀錄，不產生任何收費或車趟薪資。
             </p>
             <p className="mt-2 font-medium">
+              儲存時只重算「本次調整過」的長者；沒動到的長者（含已結案者）維持原紀錄。
+              要依新費率重算某位長者，把任一欄位改一下再改回即可。
+            </p>
+            <p className="mt-2 font-medium">
               狀態說明：「實到」與「欠卡」都算出席；「未到／待確認」不算出席，也不會出現在健康量測名單。
             </p>
             <p className="mt-2">
@@ -251,10 +269,12 @@ export default async function QuickPage({
           <div className="min-h-[420px] overflow-auto max-h-[70dvh] lg:max-h-[calc(100dvh-250px)]">
             <div className="min-w-[1136px]">
               <QuickRegistrationRows
-                key={selectedDate}
                 elders={quickRows}
+                closedElderIds={closedElderIds}
                 elderMealSourceLabels={elderMealSourceLabels}
                 caregiverMealSourceLabels={caregiverMealSourceLabels}
+                retiredElderSourceLabels={retiredElderSourceLabels}
+                retiredCaregiverSourceLabels={retiredCaregiverSourceLabels}
               />
             </div>
           </div>
@@ -266,7 +286,7 @@ export default async function QuickPage({
         >
           ✓ 儲存並同步
         </SubmitButton>
-      </form>
+      </ActionForm>
     </div>
   );
 }
@@ -303,25 +323,4 @@ function countStatuses(statuses: Map<string, QuickSlotStatus>, target: QuickSlot
     if (status === target) count += 1;
   }
   return count;
-}
-
-function countMonthlyBd03Trips(
-  trips: {
-    elderId: string | null;
-    direction: string;
-    notes: string | null;
-    date: Date;
-  }[],
-  selectedDate: string
-) {
-  const tripCounts = new Map<string, number>();
-  for (const trip of trips) {
-    if (!trip.elderId || formatDate(trip.date) === selectedDate) continue;
-    if (trip.direction === 'pickup' || trip.direction === 'dropoff') {
-      if (isQuickElderTransportTrip(trip.notes, trip.elderId, trip.direction)) {
-        tripCounts.set(trip.elderId, (tripCounts.get(trip.elderId) ?? 0) + 1);
-      }
-    }
-  }
-  return tripCounts;
 }

@@ -9,12 +9,14 @@ import {
   SERVICE_APPLICATION_PDF_URL,
 } from '@/lib/service-application';
 import { ServiceApplicationForm } from './ServiceApplicationForm';
+import { requirePageUser } from '@/lib/session';
 
 export default async function ServiceApplicationPage({
   params,
 }: {
   params: Promise<{ site: string; id: string }>;
 }) {
+  await requirePageUser();
   const { site: siteId, id } = await params;
   const siteConfig = getSiteConfig(siteId);
   if (!siteConfig) notFound();
@@ -59,7 +61,7 @@ export default async function ServiceApplicationPage({
       </div>
 
       <section className="rounded-2xl border border-gray-100 bg-white shadow-sm print:rounded-none print:border-0 print:shadow-none">
-        <div className="border-b border-gray-100 px-5 py-5 sm:px-6">
+        <div className="border-b border-gray-100 px-5 py-5 sm:px-6 print:hidden">
           <div className="flex items-start gap-3">
             <div className="rounded-xl bg-emerald-50 p-3 text-emerald-700">
               <FileSignature className="h-5 w-5" />

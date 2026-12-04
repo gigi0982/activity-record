@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { getSiteConfig } from '@/config/sites';
 import { buildAssessmentScalesHref } from '@/lib/assessment-links';
-import { requireUser } from '@/lib/session';
+import { requirePageUser } from '@/lib/session';
 import { compactReminderStatus, getCertificateStatusLabel, getVisibleSiteNoticeBundle } from '@/lib/site-notices';
 import { createSiteNotice, deleteSiteNotice } from './notice-actions';
 import { ReminderActions } from './ReminderActions';
@@ -39,7 +39,7 @@ export default async function SiteDashboard({
   const { site: siteId } = await params;
   const siteConfig = getSiteConfig(siteId);
   if (!siteConfig) return <div>據點不存在</div>;
-  const user = await requireUser();
+  const user = await requirePageUser();
   const noticeBundle = await getVisibleSiteNoticeBundle(siteId, user.id);
   const canManageNotices = user.role === 'superAdmin';
   const assessmentCenterHref = buildAssessmentScalesHref(siteId);
@@ -61,6 +61,7 @@ export default async function SiteDashboard({
     month: 'long',
     day: 'numeric',
     weekday: 'long',
+    timeZone: 'Asia/Taipei',
   });
 
   const menuItems = [

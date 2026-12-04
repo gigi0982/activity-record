@@ -10,6 +10,7 @@ import {
   regenerateElderBindingCode,
   testLineBinding,
 } from './actions';
+import { requirePageUser } from '@/lib/session';
 
 export default async function LineSettingsPage({
   params,
@@ -18,6 +19,7 @@ export default async function LineSettingsPage({
   params: Promise<{ site: string }>;
   searchParams: Promise<{ test?: string; reason?: string }>;
 }) {
+  await requirePageUser();
   const { site: siteId } = await params;
   const sp = await searchParams;
   const [elders, bindings, pendingList] = await Promise.all([

@@ -1,4 +1,5 @@
 import { formatDateInput, parseDateInput, startOfUtcDay } from './date-utils';
+import { todayTW, todayTWDate } from './utils';
 
 export type SoftDeletedRecordFields = {
   id?: string;
@@ -64,6 +65,61 @@ function readSoftDeleteFields(record: Record<string, unknown>): SoftDeletedRecor
   };
 }
 
+/**
+ * 早期存的紀錄沒有 id，表單送回時對不到原紀錄，每存一次就多一份，還可能讓兩筆共用同一個 id。
+ * 讀取時依原始陣列位置補上固定且不重複的 id，下次儲存就會寫回資料庫。
+ */
+export function ensureRecordIds(items: unknown[]) {
+  const explicit = new Set(items.map((item) => asRecord(item)?.id));
+  const seen = new Set<string>();
+  return items.map((item, index) => {
+    const record = asRecord(item);
+    if (!record) return item;
+    let id = typeof record.id === 'string' ? record.id : '';
+    if (!id || seen.has(id)) {
+      id = `legacy-${index}`;
+      while (explicit.has(id) || seen.has(id)) id += '~';
+    }
+    seen.add(id);
+    return { ...record, id };
+  });
+}
+
+/** 一列紀錄的內容指紋。表單開啟時隨每一列送回，儲存時用來分辨使用者改過沒有、別人改過沒有。 */
+export function recordContent(date: string, score: string | number, note: string, deleted: boolean) {
+  return JSON.stringify([date.trim(), String(score).trim(), note.replace(/\r\n?/g, '\n').trim(), deleted]);
+}
+
+/** 送回的日期：清空就是清空（交給必填檢查）；只有日期框顯示不出來的舊格式日期才沿用原值。 */
+export function submittedDate(submitted: string | undefined, stored: string) {
+  if (submitted === undefined) return stored;
+  return submitted || (/^\d{4}-\d{2}-\d{2}$/.test(stored) ? '' : stored);
+}
+
+/**
+ * 表單的一列要不要寫入。舊畫面沒改過的列一律不寫，別人後來的更正與刪除才不會被蓋掉；
+ * 兩邊都改了同一筆就丟錯請使用者核對。已刪除的紀錄不能由表單改寫。
+ */
+export function shouldWriteRecord(
+  rowLabel: string,
+  row: {
+    /** 開啟畫面時的內容；新增的列為空字串。 */
+    opened: string;
+    /** 畫面送回的內容。 */
+    submitted: string;
+    /** 準備寫入的內容。 */
+    next: string;
+  },
+  stored: { content: string; deleted: boolean } | null
+) {
+  const current = stored?.content ?? '';
+  if (row.submitted === row.opened || row.next === current) return false;
+  if (row.opened !== current || stored?.deleted) {
+    throw new Error(`${rowLabel}在你開啟畫面後已被其他人修改或刪除，為避免蓋掉對方的紀錄，這次沒有儲存。請記下要改的內容，重新整理頁面核對後再填。`);
+  }
+  return true;
+}
+
 function includeRecord(record: SoftDeletedRecordFields, options: SoftDeleteNormalizeOptions) {
   return !record.deletedAt || Boolean(options.includeDeleted);
 }
@@ -71,7 +127,7 @@ function includeRecord(record: SoftDeletedRecordFields, options: SoftDeleteNorma
 export function normalizeCareVisitRecords(value: unknown, options: SoftDeleteNormalizeOptions = {}): CareVisitRecord[] {
   if (!Array.isArray(value)) return [];
 
-  const rows = value.flatMap((item) => {
+  const rows = ensureRecordIds(value).flatMap((item) => {
     const record = asRecord(item);
     if (!record) return [];
     const softDeleteFields = readSoftDeleteFields(record);
@@ -87,7 +143,7 @@ export function normalizeCareVisitRecords(value: unknown, options: SoftDeleteNor
 export function normalizeSatisfactionSurveyRecords(value: unknown, options: SoftDeleteNormalizeOptions = {}): SatisfactionSurveyRecord[] {
   if (!Array.isArray(value)) return [];
 
-  const rows = value.flatMap((item) => {
+  const rows = ensureRecordIds(value).flatMap((item) => {
     const record = asRecord(item);
     if (!record) return [];
     const softDeleteFields = readSoftDeleteFields(record);
@@ -104,7 +160,7 @@ export function normalizeSatisfactionSurveyRecords(value: unknown, options: Soft
 export function normalizeCaregiverBurdenScaleRecords(value: unknown, options: SoftDeleteNormalizeOptions = {}): CaregiverBurdenScaleRecord[] {
   if (!Array.isArray(value)) return [];
 
-  const rows = value.flatMap((item) => {
+  const rows = ensureRecordIds(value).flatMap((item) => {
     const record = asRecord(item);
     if (!record) return [];
     const softDeleteFields = readSoftDeleteFields(record);
@@ -116,6 +172,51 @@ export function normalizeCaregiverBurdenScaleRecords(value: unknown, options: So
   });
 
   return [...rows].sort((a, b) => b.assessedAt.localeCompare(a.assessedAt));
+}
+
+export type CaregiverBurdenEntry = {
+  assessedAt: string;
+  score: number;
+  note: string;
+  source: 'manual' | 'online';
+};
+
+export type OnlineCaregiverBurdenSurvey = {
+  submittedAt: Date | null;
+  totalScore: number | null;
+  note?: string | null;
+};
+
+/**
+ * 人工登錄（長者 JSON 欄位）與線上填寫（caregiver_burden_surveys）合併成同一條歷程，最新在前。
+ * 線上以「提交日」（台灣時間）為評估日；同一天線上提交排在人工登錄前面（它是較晚產生的）。
+ * 尚未提交或沒有分數的連結不算。據點評估頁、量表頁與提醒都用這個，避免各自只讀一邊。
+ */
+export function mergeCaregiverBurdenHistory(
+  manual: CaregiverBurdenScaleRecord[],
+  online: OnlineCaregiverBurdenSurvey[]
+): CaregiverBurdenEntry[] {
+  const onlineEntries = online
+    .flatMap((survey) =>
+      survey.submittedAt && survey.totalScore !== null
+        ? [{ time: survey.submittedAt.getTime(), entry: {
+            assessedAt: todayTW(survey.submittedAt),
+            score: survey.totalScore,
+            note: survey.note ?? '',
+            source: 'online' as const,
+          } }]
+        : []
+    )
+    .sort((a, b) => b.time - a.time)
+    .map(({ entry }) => entry);
+  const manualEntries = manual.map((record) => ({
+    assessedAt: record.assessedAt,
+    score: record.score,
+    note: record.note,
+    source: 'manual' as const,
+  }));
+  // Array.prototype.sort 是穩定排序：同日時維持 online 在前。
+  return [...onlineEntries, ...manualEntries].sort((a, b) => b.assessedAt.localeCompare(a.assessedAt));
 }
 
 function addMonths(date: Date, months: number) {
@@ -137,7 +238,7 @@ export function getCareVisitReminder({
   intakeDate,
   createdAt,
   careVisitRecords,
-  referenceDate = new Date(),
+  referenceDate = todayTWDate(),
 }: {
   isLivingAlone: boolean;
   intakeDate: Date | string | null | undefined;

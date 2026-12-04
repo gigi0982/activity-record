@@ -2,11 +2,9 @@ import Link from 'next/link';
 import { Car, MessageSquare, Send, Trash2, Clock } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
 import { BackLink } from '@/components/BackLink';
-import {
-  buildDriverWeeklySummary,
-  type DriverWeeklyDaySummary,
-} from '@/lib/driver-weekly-line';
-import { formatDate, formatWeekLabel, getCurrentWeekInput, getMonthRange, getWeekRange, todayTW } from '@/lib/utils';
+import { driverPayPeriodStart, driverPayWeekStart, driverPeriodLabel, type DriverWeeklyDaySummary } from '@/lib/driver-weekly-line';
+import { driverStatementContent, getDriverWeekSummary } from '@/lib/driver-statement';
+import { formatDate, getCurrentWeekInput, getMonthRange, getWeekRange, todayTW, todayTWDate } from '@/lib/utils';
 import {
   createDriverLineRecipient,
   createTrip,
@@ -16,6 +14,11 @@ import {
   toggleDriverAutoSend,
 } from './actions';
 import { DriverLineTestButton } from './DriverLineTestButton';
+import { getDriverSendState, stripDriverSendMarker } from '@/lib/driver-statement-state';
+import { requirePageUser } from '@/lib/session';
+import { returnFormError } from '@/lib/form-error';
+import { ActionForm } from '@/components/ActionForm';
+import { QUICK_AUTO_DRIVER_NOTE } from '@/lib/quick-registration';
 
 function statusTone(status: string) {
   switch (status) {
@@ -29,6 +32,8 @@ function statusTone(status: string) {
       return 'bg-amber-50 text-amber-700';
   }
 }
+
+const SEND_STATE_LABELS = { pending: '送出中（未確認）', failed: '發送失敗', unknown: '結果未知' } as const;
 
 function statusLabel(status: string) {
   switch (status) {
@@ -50,16 +55,16 @@ export default async function DriverReportPage({
   params: Promise<{ site: string }>;
   searchParams: Promise<{ month?: string; week?: string; line?: string; reason?: string }>;
 }) {
+  await requirePageUser();
   const { site: siteId } = await params;
   const sp = await searchParams;
-  const now = new Date();
-  const defaultMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-  const month = sp.month || defaultMonth;
-  const week = sp.week || getCurrentWeekInput(now);
+  const month = sp.month || todayTW().slice(0, 7);
+  // 週末的車趟屬於下一週的薪資單，預設顯示今天所屬的那一張。
+  const week = sp.week || getCurrentWeekInput(driverPayWeekStart(todayTWDate()));
   const { start, end } = getMonthRange(month);
   const weekRange = getWeekRange(week);
 
-  const [elders, trips, weeklyTrips, recipients, statements, site] = await Promise.all([
+  const [elders, trips, weeklySummary, recipients, statements, site] = await Promise.all([
     prisma.elder.findMany({
       where: { siteId, isActive: true },
       select: { id: true, name: true },
@@ -70,11 +75,7 @@ export default async function DriverReportPage({
       include: { elder: { select: { name: true } } },
       orderBy: { date: 'desc' },
     }),
-    prisma.driverTrip.findMany({
-      where: { siteId, date: { gte: weekRange.start, lt: weekRange.end } },
-      include: { elder: { select: { name: true } } },
-      orderBy: [{ date: 'asc' }, { createdAt: 'asc' }],
-    }),
+    getDriverWeekSummary(siteId, weekRange.start),
     prisma.driverLineRecipient.findMany({
       where: { siteId, isActive: true },
       orderBy: { createdAt: 'desc' },
@@ -85,27 +86,29 @@ export default async function DriverReportPage({
       orderBy: { sentAt: 'desc' },
       take: 12,
     }),
-    prisma.site.findUnique({ where: { id: siteId }, select: { features: true, feeRates: true } }),
+    prisma.site.findUnique({ where: { id: siteId }, select: { features: true } }),
   ]);
 
   const autoSend = (site?.features as Record<string, unknown>)?.driverAutoSend === true;
-  const feeRates = (site?.feeRates as Record<string, number> | null) ?? {};
-  const driverRates =
-    feeRates.driverFee > 0 && feeRates.driverMinDaily > 0
-      ? { perTrip: feeRates.driverFee, minDaily: feeRates.driverMinDaily }
-      : undefined;
-
+  const driverRates = weeklySummary.rates;
   // 本週是否已鎖定（有確認無誤的週薪單）
-  const weekLocked = await prisma.driverWeeklyStatement.count({
-    where: { siteId, status: 'confirmed', weekStart: weekRange.start },
-  }) > 0;
+  const weekLocked = weeklySummary.confirmedTotals.length > 0;
+  // 週薪含週末之前確認的薪資單沒有上週六、日：那些車趟不在任何一張單裡。
+  const uncoveredWeekendCount = weekLocked
+    ? await prisma.driverTrip.count({
+        where: {
+          siteId,
+          date: { gte: driverPayPeriodStart(weekRange.start), lt: weekRange.start },
+          id: { notIn: weeklySummary.details.map((detail) => detail.id) },
+        },
+      })
+    : 0;
 
   const totalFee = trips.reduce((s, t) => s + (t.fee ? Number(t.fee) : 0), 0);
-  const weeklySummary = buildDriverWeeklySummary(weekRange.start, weeklyTrips, driverRates);
 
   async function addAction(formData: FormData) {
     'use server';
-    await createTrip(siteId, formData);
+    return returnFormError(() => createTrip(siteId, formData));
   }
 
   return (
@@ -125,6 +128,11 @@ export default async function DriverReportPage({
       {sp.line === 'test-sent' ? (
         <div className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-700">
           司機 LINE 測試訊息已送出，請司機確認是否收到。
+        </div>
+      ) : null}
+      {sp.line === 'unknown' ? (
+        <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-800">
+          LINE 沒有明確回應，無法確認是否送達。紀錄與連結已保留，請向司機確認後再決定是否重送。
         </div>
       ) : null}
       {sp.line === 'failed' ? (
@@ -206,7 +214,7 @@ export default async function DriverReportPage({
               <div>
                 <h2 className="text-base font-semibold text-gray-800">每週薪資 LINE 發送</h2>
                 <p className="mt-1 text-sm text-gray-500">
-                  先確認週一到週五卡片，再一鍵發送給司機；司機可回覆確認或異常。
+                  週薪包含上週六到本週五的接送。先確認卡片，再一鍵發送給司機；司機可回覆確認或異常。
                 </p>
               </div>
               <form className="flex items-center gap-2">
@@ -223,7 +231,8 @@ export default async function DriverReportPage({
             </div>
 
             <div className="mb-4 rounded-xl bg-orange-50 px-4 py-3 text-sm text-orange-800">
-              週別：<span className="font-semibold">{formatWeekLabel(week)}</span>，本週薪資合計{' '}
+              週別：<span className="font-semibold">{driverPeriodLabel(weekRange.start, weekRange.displayEnd, weeklySummary.days)}</span>
+              ，本週薪資合計{' '}
               <span className="font-semibold">${weeklySummary.totalFee.toLocaleString()}</span>
               {driverRates && (
                 <span className="ml-3 text-xs text-orange-600">
@@ -235,9 +244,21 @@ export default async function DriverReportPage({
                   🔒 司機已確認無誤・薪資鎖定
                 </span>
               )}
+              {weekLocked && <div className="mt-1 text-xs text-emerald-700">金額與明細沿用司機確認當時的薪資單。</div>}
+              {uncoveredWeekendCount > 0 && (
+                <div role="alert" className="mt-1 text-xs font-semibold text-red-700">
+                  上週六、日有 {uncoveredWeekendCount} 趟接送不在司機已確認的薪資單內，付款時請另外核對。
+                </div>
+              )}
+              {weeklySummary.confirmedTotals.length > 1 && (
+                <div role="alert" className="mt-1 text-xs font-semibold text-red-700">
+                  本週有金額不同的已確認薪資單（{weeklySummary.confirmedTotals.map((total) => `$${total.toLocaleString()}`).join('、')}），
+                  這裡以最早確認的金額顯示，請核對實際付款。
+                </div>
+              )}
             </div>
 
-            <div className="grid gap-3 md:grid-cols-5">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
               {weeklySummary.days.map((day) => (
                 <WeekdaySalaryCard key={day.date} day={day} />
               ))}
@@ -290,7 +311,7 @@ export default async function DriverReportPage({
               <h2 className="text-base font-semibold text-gray-800">每週自動發送設定</h2>
             </div>
             <p className="text-sm text-gray-500 mb-4">
-              開啟後，系統每週五下午四點（台灣時間）自動將本週薪資 LINE 傳送給所有已設定的司機。
+              開啟後，系統每週五下午四點（台灣時間）自動將本週薪資（含上週六、日）LINE 傳送給所有已設定的司機。
               司機確認無誤後，該週趟次資料將自動鎖定無法更改。
             </p>
             <div className={`rounded-xl border px-4 py-3 flex items-center justify-between ${autoSend ? 'border-emerald-200 bg-emerald-50' : 'border-gray-200 bg-gray-50'}`}>
@@ -338,17 +359,26 @@ export default async function DriverReportPage({
                           {statement.recipient.displayName || statement.recipient.lineUserId}
                         </div>
                         <div className="mt-1 text-xs text-gray-500">
-                          {formatDate(statement.weekStart)} ～ {formatDate(statement.weekEnd)} ｜ ${Number(statement.totalFee).toLocaleString()}
+                          {driverPeriodLabel(statement.weekStart, statement.weekEnd, driverStatementContent(statement).days)} ｜ ${Number(statement.totalFee).toLocaleString()}
                         </div>
                       </div>
-                      <span className={`rounded-full px-2.5 py-1 text-xs font-medium ${statusTone(statement.status)}`}>
-                        {statusLabel(statement.status)}
-                      </span>
+                      {(() => {
+                        const sendState = getDriverSendState(statement);
+                        return (
+                          <span
+                            className={`rounded-full px-2.5 py-1 text-xs font-medium ${
+                              sendState === 'accepted' ? statusTone(statement.status) : 'bg-red-50 text-red-700'
+                            }`}
+                          >
+                            {sendState === 'accepted' ? statusLabel(statement.status) : SEND_STATE_LABELS[sendState]}
+                          </span>
+                        );
+                      })()}
                     </div>
                     <div className="mt-2 text-xs text-gray-500">
-                      發送時間 {statement.sentAt.toLocaleString('zh-TW')}
-                      {statement.respondedAt ? ` ｜ 回覆時間 ${statement.respondedAt.toLocaleString('zh-TW')}` : ''}
-                      {statement.responseNote ? ` ｜ ${statement.responseNote}` : ''}
+                      發送時間 {statement.sentAt.toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' })}
+                      {statement.respondedAt ? ` ｜ 回覆時間 ${statement.respondedAt.toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' })}` : ''}
+                      {statement.responseNote ? ` ｜ ${stripDriverSendMarker(statement.responseNote)}` : ''}
                     </div>
                   </div>
                 ))
@@ -358,7 +388,7 @@ export default async function DriverReportPage({
         </div>
 
         <div className="space-y-4">
-          <form action={addAction} className="bg-white rounded-xl shadow-sm p-4 space-y-3">
+          <ActionForm action={addAction} className="bg-white rounded-xl shadow-sm p-4 space-y-3">
             <div className="grid grid-cols-2 gap-3">
               <input
                 type="date"
@@ -406,7 +436,7 @@ export default async function DriverReportPage({
             >
               新增趟次
             </button>
-          </form>
+          </ActionForm>
 
           <form className="flex gap-2">
             <input
@@ -444,16 +474,25 @@ export default async function DriverReportPage({
                     {t.fee && (
                       <span className="font-semibold text-orange-600">${Number(t.fee).toLocaleString()}</span>
                     )}
-                    <form
-                      action={async () => {
-                        'use server';
-                        await deleteTrip(siteId, t.id);
-                      }}
-                    >
-                      <button type="submit" className="text-red-500 hover:text-red-700 p-1">
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </form>
+                    {t.notes?.startsWith(QUICK_AUTO_DRIVER_NOTE) ? (
+                      <Link
+                        href={`/${siteId}/quick?date=${formatDate(t.date)}`}
+                        className="shrink-0 text-xs text-sky-700 underline"
+                      >
+                        到快速登記取消
+                      </Link>
+                    ) : (
+                      <ActionForm
+                        action={async () => {
+                          'use server';
+                          return returnFormError(() => deleteTrip(siteId, t.id));
+                        }}
+                      >
+                        <button type="submit" aria-label="刪除趟次" className="text-red-500 hover:text-red-700 p-1">
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </ActionForm>
+                    )}
                   </div>
                 </div>
               ))

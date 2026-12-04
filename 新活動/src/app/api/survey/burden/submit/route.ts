@@ -24,8 +24,9 @@ export async function POST(req: NextRequest) {
 
     const totalScore = (answers as number[]).reduce((sum, a) => sum + a, 0);
 
-    await prisma.caregiverBurdenSurvey.update({
-      where: { token },
+    // 以「尚未提交」為條件寫入：同一連結兩次同時送出只有一次成功。
+    const { count } = await prisma.caregiverBurdenSurvey.updateMany({
+      where: { token, submittedAt: null },
       data: {
         answers,
         totalScore,
@@ -33,6 +34,9 @@ export async function POST(req: NextRequest) {
         submittedAt: new Date(),
       },
     });
+    if (count === 0) {
+      return NextResponse.json({ message: '此量表已填寫過' }, { status: 409 });
+    }
 
     return NextResponse.json({ success: true, totalScore });
   } catch {

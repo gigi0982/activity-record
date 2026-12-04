@@ -1,14 +1,19 @@
 import { notFound } from 'next/navigation';
 import { Settings } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
+import { ActionForm } from '@/components/ActionForm';
 import { BackLink } from '@/components/BackLink';
+import { returnFormError } from '@/lib/form-error';
 import { updateFeeRates } from './actions';
+import { requirePageUser } from '@/lib/session';
+import { DEFAULT_FEE_RATES } from '@/config/sites';
 
 export default async function FeeSettingsPage({
   params,
 }: {
   params: Promise<{ site: string }>;
 }) {
+  await requirePageUser();
   const { site: siteId } = await params;
   const site = await prisma.site.findUnique({ where: { id: siteId } });
   if (!site) notFound();
@@ -29,7 +34,7 @@ export default async function FeeSettingsPage({
 
   async function saveAction(formData: FormData) {
     'use server';
-    await updateFeeRates(siteId, formData);
+    return returnFormError(() => updateFeeRates(siteId, formData));
   }
 
   return (
@@ -41,13 +46,15 @@ export default async function FeeSettingsPage({
         收費設定
       </h1>
 
-      <form action={saveAction} className="bg-white rounded-xl shadow-sm p-5 space-y-4">
+      <ActionForm action={saveAction} className="bg-white rounded-xl shadow-sm p-5 space-y-4">
+        <input type="hidden" name="base" value={JSON.stringify(site.feeRates)} />
         <div>
           <label className="block text-sm font-medium text-gray-700 mb-1">月費</label>
           <input
             type="number"
             name="monthlyFee"
             defaultValue={rates.monthlyFee ?? 0}
+            required
             className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
           />
         </div>
@@ -56,7 +63,8 @@ export default async function FeeSettingsPage({
           <input
             type="number"
             name="mealFee"
-            defaultValue={rates.mealFee ?? 0}
+            defaultValue={rates.mealFee ?? DEFAULT_FEE_RATES.ELDER_MEAL}
+            required
             className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
           />
         </div>
@@ -65,7 +73,8 @@ export default async function FeeSettingsPage({
           <input
             type="number"
             name="transportFee"
-            defaultValue={rates.transportFee ?? 0}
+            defaultValue={rates.transportFee ?? DEFAULT_FEE_RATES.TRANSPORT_NORMAL}
+            required
             className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
           />
         </div>
@@ -74,7 +83,8 @@ export default async function FeeSettingsPage({
           <input
             type="number"
             name="foreignTransportFee"
-            defaultValue={rates.foreignTransportFee ?? 115}
+            defaultValue={rates.foreignTransportFee ?? DEFAULT_FEE_RATES.TRANSPORT_FOREIGN}
+            required
             className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
           />
         </div>
@@ -83,7 +93,8 @@ export default async function FeeSettingsPage({
           <input
             type="number"
             name="caregiverTransportFee"
-            defaultValue={rates.caregiverTransportFee ?? 100}
+            defaultValue={rates.caregiverTransportFee ?? DEFAULT_FEE_RATES.CAREGIVER_TRANSPORT}
+            required
             className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
           />
         </div>
@@ -92,7 +103,8 @@ export default async function FeeSettingsPage({
           <input
             type="number"
             name="caregiverMealFee"
-            defaultValue={rates.caregiverMealFee ?? 70}
+            defaultValue={rates.caregiverMealFee ?? DEFAULT_FEE_RATES.CAREGIVER_MEAL}
+            required
             className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
           />
         </div>
@@ -101,7 +113,8 @@ export default async function FeeSettingsPage({
           <input
             type="number"
             name="selfFundedFee"
-            defaultValue={rates.selfFundedFee ?? 200}
+            defaultValue={rates.selfFundedFee ?? DEFAULT_FEE_RATES.SELF_FUNDED_FEE}
+            required
             className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
           />
         </div>
@@ -110,7 +123,8 @@ export default async function FeeSettingsPage({
           <input
             type="number"
             name="driverFee"
-            defaultValue={rates.driverFee ?? 115}
+            defaultValue={rates.driverFee ?? DEFAULT_FEE_RATES.DRIVER_PER_TRIP}
+            required
             className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
           />
         </div>
@@ -122,7 +136,8 @@ export default async function FeeSettingsPage({
           <input
             type="number"
             name="driverMinDaily"
-            defaultValue={rates.driverMinDaily ?? 0}
+            defaultValue={rates.driverMinDaily ?? DEFAULT_FEE_RATES.DRIVER_MIN_DAILY}
+            required
             placeholder="例：1800"
             className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
           />
@@ -143,7 +158,8 @@ export default async function FeeSettingsPage({
           <input
             type="number"
             name="caregiverDriverFee"
-            defaultValue={rates.caregiverDriverFee ?? 100}
+            defaultValue={rates.caregiverDriverFee ?? DEFAULT_FEE_RATES.CAREGIVER_DRIVER}
+            required
             className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
           />
         </div>
@@ -162,7 +178,7 @@ export default async function FeeSettingsPage({
         >
           儲存
         </button>
-      </form>
+      </ActionForm>
     </div>
   );
 }

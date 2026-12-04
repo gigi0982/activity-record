@@ -4,8 +4,10 @@ import { BackLink } from '@/components/BackLink';
 import { MEAL_VENDOR_KINDS, MEAL_VENDOR_KIND_LABELS, type MealVendorKind } from '@/lib/meal-vendors';
 import { getQuickMealSourceLabels } from '@/lib/quick-registration';
 import { createMealVendor, setMealVendorActive } from './actions';
+import { requirePageUser } from '@/lib/session';
 
 export default async function MealVendorsPage({ params }: { params: Promise<{ site: string }> }) {
+  await requirePageUser();
   const { site: siteId } = await params;
   const vendors = await prisma.mealVendor.findMany({
     where: { siteId },

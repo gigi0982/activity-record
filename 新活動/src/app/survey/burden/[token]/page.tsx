@@ -24,7 +24,7 @@ export default async function BurdenSurveyPage({
           <div className="rounded-xl bg-orange-50 border border-orange-200 p-4 text-orange-800">
             <div className="text-sm font-medium">填寫日期</div>
             <div className="text-lg font-bold">
-              {survey.submittedAt.toLocaleDateString('zh-TW')}
+              {survey.submittedAt.toLocaleDateString('zh-TW', { timeZone: 'Asia/Taipei' })}
             </div>
             <div className="mt-2 text-sm font-medium">總分</div>
             <div className="text-2xl font-bold">{score} 分</div>

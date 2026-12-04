@@ -43,6 +43,12 @@ body {
   background-image: linear-gradient(180deg, #f8fbff 0%, #f3f7fb 45%, #eef4ff 100%);
 }
 
+@media print {
+  body {
+    background: #fff;
+  }
+}
+
 h1,
 h2,
 h3 {

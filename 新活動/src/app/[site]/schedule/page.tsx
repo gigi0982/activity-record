@@ -2,10 +2,12 @@ import { Calendar, Trash2 } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
 import { BackLink } from '@/components/BackLink';
 import { createSchedule, deleteSchedule } from './actions';
+import { requirePageUser } from '@/lib/session';
 
 const WEEKDAY_NAMES = ['週日', '週一', '週二', '週三', '週四', '週五', '週六'];
 
 export default async function SchedulePage({ params }: { params: Promise<{ site: string }> }) {
+  await requirePageUser();
   const { site: siteId } = await params;
   const [schedules, topics] = await Promise.all([
     prisma.schedule.findMany({

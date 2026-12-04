@@ -1,3 +1,5 @@
+import { getMonthRange } from './utils';
+
 export type CashFlowRecord = {
   type: 'income' | 'expense';
   amount: unknown;
@@ -9,16 +11,6 @@ export type CashBalanceSnapshot = {
   expenseTotal: number;
   closingBalance: number;
 };
-
-export function getPreviousMonthKey(month: string) {
-  const match = /^(\d{4})-(\d{2})$/.exec(month.trim());
-  if (!match) throw new Error('月份格式錯誤');
-  const year = Number(match[1]);
-  const monthNumber = Number(match[2]);
-  const date = new Date(Date.UTC(year, monthNumber - 1, 1));
-  date.setUTCMonth(date.getUTCMonth() - 1);
-  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}`;
-}
 
 export function calculateCashFlowBalance(records: CashFlowRecord[]) {
   return records.reduce(
@@ -41,4 +33,23 @@ export function summarizeCashBalance(openingBalance: number, records: CashFlowRe
     expenseTotal,
     closingBalance: openingBalance + incomeTotal - expenseTotal,
   };
+}
+
+/**
+ * 某月的零用金結轉。上月結轉一律由該月以前的全部明細加總，畫面、儲存與快照核對共用這一個來源；
+ * 不可沿用已存快照的結餘，補登舊帳後它就失真了。
+ */
+export function summarizeCashMonth(records: Array<CashFlowRecord & { date: Date }>, month: string) {
+  const { start, end } = getMonthRange(month);
+  return summarizeCashBalance(
+    calculateCashFlowBalance(records.filter((record) => record.date < start)),
+    records.filter((record) => record.date >= start && record.date < end)
+  );
+}
+
+/** 已存快照是否仍與明細一致（以分為單位比較，避開浮點誤差）。 */
+export function matchesCashSnapshot(snapshot: Record<keyof CashBalanceSnapshot, unknown>, live: CashBalanceSnapshot) {
+  return (Object.keys(live) as Array<keyof CashBalanceSnapshot>).every(
+    (key) => Math.round(Number(snapshot[key]) * 100) === Math.round(live[key] * 100)
+  );
 }

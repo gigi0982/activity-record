@@ -12,6 +12,7 @@ import {
   TWO_FACTOR_SETUP_COOKIE,
   createTrustedDeviceToken,
   createSessionToken,
+  sessionVersion,
   verifyTwoFactorSetupToken,
 } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
@@ -107,6 +108,7 @@ export default async function SetupTwoFactorPage({
         role: true,
         siteId: true,
         twoFactorSecret: true,
+        passwordHash: true,
       },
     });
     if (!setupUser || !requiresMandatoryTwoFactor(setupUser.role) || !setupUser.twoFactorSecret) {
@@ -133,12 +135,15 @@ export default async function SetupTwoFactorPage({
       },
     });
 
-    const sessionToken = await createSessionToken({
-      id: setupUser.id,
-      name: setupUser.name,
-      role: setupUser.role,
-      siteId: setupUser.siteId,
-    });
+    const sessionToken = await createSessionToken(
+      {
+        id: setupUser.id,
+        name: setupUser.name,
+        role: setupUser.role,
+        siteId: setupUser.siteId,
+      },
+      sessionVersion(setupUser.passwordHash)
+    );
     cookieStore.set(SESSION_COOKIE, sessionToken, {
       httpOnly: true,
       sameSite: 'strict',

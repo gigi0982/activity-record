@@ -5,6 +5,9 @@ import { PrintButton } from '@/components/PrintButton';
 import { getSiteConfig } from '@/config/sites';
 import { prisma } from '@/lib/prisma';
 import { normalizeCareVisitRecords } from '@/lib/elder-care';
+import { namesMissingIntakeDate, rosterRowBetween, wasServedBetween } from '@/lib/elder-closure';
+import { requirePageUser } from '@/lib/session';
+import { todayTW } from '@/lib/utils';
 
 type FormType =
   | 'intake'
@@ -15,17 +18,12 @@ type FormType =
   | 'monthly-government';
 type CaseStatusFilter = 'active' | 'closed' | 'all';
 
-function formatRocYear(date: Date) {
-  return date.getFullYear() - 1911;
-}
-
 function defaultRocYear() {
-  return formatRocYear(new Date());
+  return Number(todayTW().slice(0, 4)) - 1911;
 }
 
 function defaultMonth() {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  return todayTW().slice(0, 7);
 }
 
 function rocYearRange(year: number) {
@@ -75,6 +73,7 @@ type EvaluationElder = {
   notes: string | null;
   isLivingAlone: boolean;
   careVisitRecords: unknown;
+  createdAt: Date;
 };
 
 type CareVisitExportRow = {
@@ -93,6 +92,7 @@ type MonthlyGovernmentReport = {
   femaleCount: number;
   unknownGenderCount: number;
   unknownGenderNames: string[];
+  missingIntakeNames: string[];
   staffingText: string;
   formUrl: string;
 };
@@ -162,6 +162,7 @@ export default async function EvaluationFormsPage({
   params: Promise<{ site: string }>;
   searchParams: Promise<{ year?: string; month?: string; form?: string; source?: string; status?: string; staffing?: string }>;
 }) {
+  await requirePageUser();
   const { site: siteId } = await params;
   const sp = await searchParams;
   const rocYear = Number(sp.year || defaultRocYear());
@@ -178,27 +179,25 @@ export default async function EvaluationFormsPage({
         : sp.form
       : 'intake'
   ) as FormType;
-  const source = sp.source || 'all';
+  const source = form === 'monthly-government' ? 'all' : sp.source || 'all';
   const status = form === 'monthly-government' ? 'active' : parseCaseStatusFilter(sp.status);
   const staffingText = String(sp.staffing || '').trim();
   const { start, end } = rocYearRange(rocYear);
   const siteConfig = getSiteConfig(siteId);
-  const reportDateFilter =
-    form === 'interests' || form === 'care-visits' || form === 'monthly-government'
-      ? {}
-      : status === 'closed'
-        ? { closureDate: { gte: start, lt: end } }
-        : { intakeDate: { gte: start, lt: end } };
+  const byYear = !(form === 'interests' || form === 'care-visits' || form === 'monthly-government');
+  // 結案與全部個案的年度清冊要含返案前的期間，查回來再依期間篩選。
+  const withHistory = byYear && status !== 'active';
 
-  const elders = await prisma.elder.findMany({
+  const records = await prisma.elder.findMany({
     where: {
       siteId,
-      ...(status === 'active'
+      // 月報的當期名單在下面依收結案日期篩選，這裡要連結案者一起撈。
+      ...(status === 'active' && form !== 'monthly-government'
         ? { isActive: true }
-        : status === 'closed'
+        : status === 'closed' && !withHistory
           ? { isActive: false, closureDate: { not: null } }
           : { OR: [{ isActive: true }, { closureDate: { not: null } }] }),
-      ...reportDateFilter,
+      ...(byYear && status === 'active' ? { intakeDate: { gte: start, lt: end } } : {}),
     },
     select: {
       id: true,
@@ -207,6 +206,7 @@ export default async function EvaluationFormsPage({
       closureDate: true,
       closureReason: true,
       closureNotes: true,
+      serviceHistory: true,
       gender: true,
       name: true,
       isActive: true,
@@ -220,14 +220,33 @@ export default async function EvaluationFormsPage({
         notes: true,
         isLivingAlone: true,
         careVisitRecords: true,
+        createdAt: true,
     },
     orderBy: form === 'interests' || form === 'monthly-government' ? [{ name: 'asc' }] : [{ intakeDate: 'asc' }, { name: 'asc' }],
   });
 
-  const filteredElders = elders.filter((elder) => matchesSourceFilter(elder, source));
+  const yearStart = formatDate(start);
+  const yearEnd = formatDate(new Date(end.getTime() - 1));
+  const elders =
+    byYear && status !== 'active'
+      ? records
+          .flatMap((elder) => rosterRowBetween(elder, status, yearStart, yearEnd) ?? [])
+          .sort(
+            (a, b) =>
+              (a.intakeDate?.getTime() ?? Infinity) - (b.intakeDate?.getTime() ?? Infinity) ||
+              a.name.localeCompare(b.name, 'zh-Hant')
+          )
+      : records;
+
+  // 月份最後一天一律用 31：只做 YYYY-MM-DD 字串比較。
+  const monthStart = `${month}-01`;
+  const periodElders =
+    form === 'monthly-government' ? elders.filter((elder) => wasServedBetween(elder, monthStart, `${month}-31`)) : elders;
+  const filteredElders = periodElders.filter((elder) => matchesSourceFilter(elder, source));
   const careVisitRows = buildCareVisitRows(filteredElders, start, end);
   const monthlyGovernmentReport = buildMonthlyGovernmentReport({
-    elders,
+    elders: periodElders,
+    missingIntakeNames: namesMissingIntakeDate(elders, monthStart),
     month,
     siteName: siteConfig?.name || siteId,
     staffingText,
@@ -250,8 +269,8 @@ export default async function EvaluationFormsPage({
       : form === 'source-analysis'
         ? buildSourceAnalysisSheets(filteredElders, rocYear)
         : [buildRosterSheet(title, filteredElders, rocYear)];
-  const statusLabel = caseStatusLabel(status);
-  const excelFilename = `${title}-${statusLabel}-${new Date().toISOString().split('T')[0]}.xls`;
+  const statusLabel = form === 'monthly-government' ? '當月在案' : caseStatusLabel(status);
+  const excelFilename = `${title}-${statusLabel}-${todayTW()}.xls`;
 
   return (
     <div className="safe-area-x mx-auto max-w-6xl py-4 sm:py-5 print:max-w-none print:bg-white print:p-0">
@@ -607,12 +626,12 @@ function MonthlyGovernmentFormReport({ report }: { report: MonthlyGovernmentRepo
             <tr>
               <td className="border border-gray-300 px-3 py-2 font-medium">本月服務人數：男(人)</td>
               <td className="border border-gray-300 px-3 py-2">{report.maleCount}</td>
-              <td className="border border-gray-300 px-3 py-2">以目前服務中且性別為「男」的長者計算</td>
+              <td className="border border-gray-300 px-3 py-2">以該月在案（依收案／結案日期）且性別為「男」的長者計算</td>
             </tr>
             <tr>
               <td className="border border-gray-300 px-3 py-2 font-medium">本月服務人數：女(人)</td>
               <td className="border border-gray-300 px-3 py-2">{report.femaleCount}</td>
-              <td className="border border-gray-300 px-3 py-2">以目前服務中且性別為「女」的長者計算</td>
+              <td className="border border-gray-300 px-3 py-2">以該月在案（依收案／結案日期）且性別為「女」的長者計算</td>
             </tr>
             <tr>
               <td className="border border-gray-300 px-3 py-2 font-medium">據點現場工作人員任職人數</td>
@@ -628,6 +647,15 @@ function MonthlyGovernmentFormReport({ report }: { report: MonthlyGovernmentRepo
           <div className="font-semibold">提醒：有長者尚未填寫性別</div>
           <p className="mt-1 text-amber-800">
             共 {report.unknownGenderCount} 位：{report.unknownGenderNames.join('、')}
+          </p>
+        </div>
+      ) : null}
+
+      {report.missingIntakeNames.length > 0 ? (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+          <div className="font-semibold">提醒：有長者尚未填寫收案日期</div>
+          <p className="mt-1 text-amber-800">
+            暫以建檔日期判斷是否列入該月，共 {report.missingIntakeNames.length} 位：{report.missingIntakeNames.join('、')}
           </p>
         </div>
       ) : null}
@@ -821,19 +849,20 @@ function buildCareVisitSheet(title: string, rows: CareVisitExportRow[]): ExcelSh
 
 function buildMonthlyGovernmentReport({
   elders,
+  missingIntakeNames,
   month,
   siteName,
   staffingText,
 }: {
   elders: EvaluationElder[];
+  missingIntakeNames: string[];
   month: string;
   siteName: string;
   staffingText: string;
 }): MonthlyGovernmentReport {
-  const activeElders = elders.filter((elder) => elder.isActive);
-  const maleCount = activeElders.filter((elder) => elder.gender === '男').length;
-  const femaleCount = activeElders.filter((elder) => elder.gender === '女').length;
-  const unknownGenderNames = activeElders
+  const maleCount = elders.filter((elder) => elder.gender === '男').length;
+  const femaleCount = elders.filter((elder) => elder.gender === '女').length;
+  const unknownGenderNames = elders
     .filter((elder) => elder.gender !== '男' && elder.gender !== '女')
     .map((elder) => elder.name);
 
@@ -844,6 +873,7 @@ function buildMonthlyGovernmentReport({
     femaleCount,
     unknownGenderCount: unknownGenderNames.length,
     unknownGenderNames,
+    missingIntakeNames,
     staffingText,
     formUrl: 'https://forms.gle/7WSc8rMBLW5N9wRF6',
   };
@@ -855,14 +885,15 @@ function buildMonthlyGovernmentSheet(title: string, report: MonthlyGovernmentRep
     headers: ['Google 表單欄位', '建議填寫值', '說明'],
     rows: [
       ['據點名稱', report.siteName, '依目前登入據點自動帶出'],
-      ['本月服務人數：男(人)', String(report.maleCount), '以目前服務中且性別為男的長者計算'],
-      ['本月服務人數：女(人)', String(report.femaleCount), '以目前服務中且性別為女的長者計算'],
+      ['本月服務人數：男(人)', String(report.maleCount), '以該月在案（依收案／結案日期）且性別為男的長者計算'],
+      ['本月服務人數：女(人)', String(report.femaleCount), '以該月在案（依收案／結案日期）且性別為女的長者計算'],
       [
         '據點現場工作人員任職人數',
         report.staffingText,
         '系統目前未保存員工職類 / 性別，請手動輸入，例如 A1女,B2女,C1男',
       ],
       ['未填性別長者數', String(report.unknownGenderCount), report.unknownGenderNames.join('、')],
+      ['未填收案日期長者數（以建檔日期判斷）', String(report.missingIntakeNames.length), report.missingIntakeNames.join('、')],
       ['Google 表單網址', report.formUrl, ''],
     ],
   };

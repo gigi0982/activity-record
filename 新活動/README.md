@@ -85,9 +85,12 @@ npm run dev   # http://localhost:3000
 
 ```bash
 cd 新活動
-npm run import:elder-rosters -- --dry-run   # 先預覽新增/更新筆數
+npm run import:elder-rosters -- --dry-run   # 先預覽新增/更新/略過筆數與原因
 npm run import:elder-rosters                # 確認後寫入資料庫
 ```
+
+日期、返案與結案原因的規則和網頁匯入相同：日期無法辨識、或有結案原因但沒有結案日期的列整列略過；有結案日期但沒填原因時保留原本的原因。
+清冊列會讓結案或停用中的長者回到在案名單時，命令列預設略過並列出原因；核對後確定要返案，再加 `--allow-reopen`（返案時原結案紀錄會移到個案備註）。
 
 若檔案放在其他資料夾：
 

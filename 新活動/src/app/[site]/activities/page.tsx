@@ -1,9 +1,10 @@
 import Link from 'next/link';
 import { prisma } from '@/lib/prisma';
-import { getMonthRange } from '@/lib/utils';
+import { getMonthRange, todayTW } from '@/lib/utils';
 import { normalizePage } from '@/lib/pagination';
 import { Pagination } from '@/components/Pagination';
 import { ClipboardList, Plus, Users, Camera, Search } from 'lucide-react';
+import { requirePageUser } from '@/lib/session';
 
 const PAGE_SIZE = 20;
 
@@ -14,11 +15,10 @@ export default async function ActivitiesPage({
   params: Promise<{ site: string }>;
   searchParams: Promise<{ month?: string; q?: string; page?: string }>;
 }) {
+  await requirePageUser();
   const { site: siteId } = await params;
   const sp = await searchParams;
-  const now = new Date();
-  const defaultMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-  const month = sp.month || defaultMonth;
+  const month = sp.month || todayTW().slice(0, 7);
   const query = String(sp.q || '').trim().slice(0, 100);
   const requestedPage = normalizePage(sp.page);
   const { start, end } = getMonthRange(month);

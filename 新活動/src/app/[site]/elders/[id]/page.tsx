@@ -1,22 +1,24 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { FileSignature } from 'lucide-react';
-import { ELDER_CLOSURE_REASON_OPTIONS, splitClosureReason } from '@/lib/elder-closure';
+import { ELDER_CLOSURE_REASON_OPTIONS, pastServicePeriods, splitClosureReason } from '@/lib/elder-closure';
 import { BackLink } from '@/components/BackLink';
 import { prisma } from '@/lib/prisma';
 import { WELFARE_STATUS_OPTIONS } from '@/lib/transport-billing';
 import { SubmitButton } from '@/components/SubmitButton';
 import { formatDateInput } from '@/lib/date-utils';
 import { getCertificateReminder } from '@/lib/elder-support';
-import { normalizeSignedDocumentRecords } from '@/lib/elder-signed-documents';
-import { requireUser } from '@/lib/session';
+import { loadElderSignedDocuments } from '@/lib/elder-signed-documents-server';
+import { requirePageUser } from '@/lib/session';
 import { getCareVisitReminder, normalizeCareVisitRecords } from '@/lib/elder-care';
-import { buildCsmsQueryUrl, rocYearMonthToLabel, rocYearMonthToRocLabel } from '@/lib/bd03-allocation';
+import { BD03_BASELINE_YYYMM, buildCsmsQueryUrl, rocYearMonthToLabel, rocYearMonthToRocLabel } from '@/lib/bd03-allocation';
 import { resolvePhotoForDisplay } from '@/lib/supabase-storage';
 import { InterestFields } from '../InterestFields';
 import { ElderFormSection, ElderFormTabs } from '../ElderFormSections';
 import { SignedDocumentsField } from '../SignedDocumentsField';
 import { ElderFormWrapper } from '../ElderFormWrapper';
+import { returnFormError } from '@/lib/form-error';
+import { elderMasterVersion } from '@/lib/elder-master';
 import { initialSignedDocumentUploadState, type SignedDocumentUploadState } from '../signed-document-upload-state';
 import {
   approveElderDeletion,
@@ -35,25 +37,10 @@ const EDIT_ELDER_NAV_ITEMS = [
   { id: 'service-setup', label: '工作史 / 興趣' },
 ];
 
+// 只清掉明確是壞值的字串。其餘照原樣帶回表單：儲存會整份回寫，任何轉換都會改掉使用者打的內容。
 function normalizeFormText(value: string | null | undefined) {
   const text = String(value || '').trim();
-  if (!text || text === '[object Object]') return '';
-  if (/^[\[{]/.test(text)) {
-    try {
-      const parsed = JSON.parse(text);
-      if (typeof parsed === 'string') return parsed.trim();
-      if (parsed && typeof parsed === 'object') {
-        return Object.values(parsed)
-          .flatMap((item) => (typeof item === 'string' ? [item.trim()] : []))
-          .filter(Boolean)
-          .join(' / ');
-      }
-      return '';
-    } catch {
-      return '';
-    }
-  }
-  return text;
+  return ['[object Object]', '{}', '[]'].includes(text) ? '' : text;
 }
 
 export default async function EditElderPage({
@@ -63,8 +50,8 @@ export default async function EditElderPage({
 }) {
   const { site: siteId, id } = await params;
   const deleteRequestMarker = `[elderDelete:${id}]`;
-  const [currentUser, elder, pendingDeleteRequest, signedDocumentUploadLogs] = await Promise.all([
-    requireUser(),
+  const [currentUser, elder, pendingDeleteRequest, signedDocuments] = await Promise.all([
+    requirePageUser(),
     prisma.elder.findUnique({
       where: { id },
       include: {
@@ -93,18 +80,7 @@ export default async function EditElderPage({
       },
       orderBy: { createdAt: 'desc' },
     }),
-    prisma.auditLog.findMany({
-      where: {
-        siteId,
-        targetId: id,
-        targetType: { in: ['elder.service_application_photo_upload', 'elder.signed_document_upload'] },
-      },
-      select: {
-        metadata: true,
-      },
-      orderBy: { createdAt: 'desc' },
-      take: 9,
-    }),
+    loadElderSignedDocuments(siteId, id),
   ]);
   if (!elder || elder.siteId !== siteId) notFound();
 
@@ -133,19 +109,18 @@ export default async function EditElderPage({
     careVisitRecords,
   });
   const signedDocumentRecords = await Promise.all(
-    normalizeSignedDocumentRecords(signedDocumentUploadLogs.map((log) => log.metadata)).map(
-      async (record) => ({
-        ...record,
-        // 私有 bucket 的簽名文件在這裡換成短效簽名連結才能顯示。
-        photos: await Promise.all(record.photos.map((photo) => resolvePhotoForDisplay(photo))),
-      })
-    )
+    signedDocuments.records.map(async (record) => ({
+      ...record,
+      // 私有 bucket 的簽名文件在這裡換成短效簽名連結才能顯示。
+      photos: await Promise.all(record.photos.map((photo) => resolvePhotoForDisplay(photo))),
+    }))
   );
   const closureReason = splitClosureReason(elder.closureReason);
+  const pastPeriods = pastServicePeriods(elder);
 
   async function updateAction(formData: FormData) {
     'use server';
-    await updateElder(siteId, id, formData);
+    return returnFormError(() => updateElder(siteId, id, formData));
   }
 
   async function requestDeleteAction() {
@@ -235,6 +210,7 @@ export default async function EditElderPage({
         ) : null}
 
         <ElderFormWrapper action={updateAction}>
+          <input type="hidden" name="masterVersion" value={elderMasterVersion(elder)} />
           <ElderFormTabs items={EDIT_ELDER_NAV_ITEMS}>
             <ElderFormSection
               id="basic-info"
@@ -273,6 +249,19 @@ export default async function EditElderPage({
                 defaultReasonOther={closureReason.other}
                 defaultNotes={normalizeFormText(elder.closureNotes)}
               />
+              {elder.closureDate ? (
+                <p className="text-xs text-gray-500">
+                  返案：把收案日期改成返案日並清空結案欄位，原本的服務期間會保留供過去的報表使用。收案日期沒有晚於原結案日時，視為撤銷誤填的結案。
+                </p>
+              ) : null}
+              {pastPeriods.length > 0 ? (
+                <p className="text-xs text-gray-600">
+                  返案前服務期間：
+                  {pastPeriods
+                    .map((p) => `${p.intakeDate ?? '收案日未填'}～${p.closureDate}${p.closureReason ? `（${p.closureReason}）` : ''}`)
+                    .join('、')}
+                </p>
+              ) : null}
 
               <fieldset className="border border-sky-200 rounded-lg p-4 space-y-3 bg-sky-50/50">
                 <legend className="text-sm font-medium text-sky-800 px-2">元大繳費上傳資料</legend>
@@ -293,7 +282,9 @@ export default async function EditElderPage({
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">性別</label>
+                  {/* 下拉選單不會跟著新的 defaultValue 走，儲存後會跳回舊值；用 key 讓它在值改變時重建。 */}
                   <select
+                    key={elder.gender}
                     name="gender"
                     defaultValue={elder.gender || ''}
                     className="w-full px-3 py-2 border border-gray-300 rounded-lg"
@@ -324,6 +315,7 @@ export default async function EditElderPage({
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">身份別</label>
                   <select
+                    key={elder.welfareStatus}
                     name="welfareStatus"
                     defaultValue={elder.welfareStatus || ''}
                     className="w-full px-3 py-2 border border-gray-300 rounded-lg"
@@ -430,6 +422,7 @@ export default async function EditElderPage({
                 siteId={siteId}
                 elderId={id}
                 initialSignedDocumentRecords={signedDocumentRecords}
+                signedDocumentSummaries={signedDocuments.summaries}
                 uploadAction={uploadSignedDocumentAction}
               />
             </ElderFormSection>
@@ -437,7 +430,7 @@ export default async function EditElderPage({
             <ElderFormSection
               id="fee-settings"
               title="收費設定"
-              description="固定資格、BD03 額度與個別費率覆蓋留在主檔，供快速登記與收費報表套用。"
+              description="固定資格、BD03 額度與個別費率覆蓋留在主檔，供快速登記與收費報表套用。已匯入衛福部分配的月份，計費以匯入值為準。"
             >
               <div className="grid gap-3 md:grid-cols-2">
                 <TextInput
@@ -485,14 +478,20 @@ export default async function EditElderPage({
                         {elder.bd03Allocations.map((allocation) => (
                           <tr key={allocation.id}>
                             <td className="py-1.5 pr-3 font-medium text-gray-800">
-                              {rocYearMonthToLabel(allocation.yyymm)}
-                              <span className="ml-1 text-indigo-700/60">
-                                ({rocYearMonthToRocLabel(allocation.yyymm)})
-                              </span>
+                              {allocation.yyymm === BD03_BASELINE_YYYMM ? (
+                                '首次匯入前'
+                              ) : (
+                                <>
+                                  {rocYearMonthToLabel(allocation.yyymm)}
+                                  <span className="ml-1 text-indigo-700/60">
+                                    ({rocYearMonthToRocLabel(allocation.yyymm)})
+                                  </span>
+                                </>
+                              )}
                             </td>
                             <td className="py-1.5 pr-3 text-gray-600">{allocation.quotaType}</td>
                             <td className="py-1.5 text-right font-medium text-gray-800">
-                              ${Number(allocation.price).toLocaleString()}
+                              {Number(allocation.price) < 0 ? '未設定' : `$${Number(allocation.price).toLocaleString()}`}
                             </td>
                           </tr>
                         ))}
@@ -726,6 +725,7 @@ function ClosureReasonFields({
       <div>
         <label className="block text-sm font-medium text-gray-700 mb-1">結案原因</label>
         <select
+          key={defaultReason}
           name="closureReason"
           defaultValue={defaultReason}
           className="min-h-11 w-full rounded-lg border border-gray-300 px-3 py-2 text-base"

@@ -4,12 +4,17 @@ import { buildActivityTopicOptions } from '@/lib/activity-topics';
 import { BackLink } from '@/components/BackLink';
 import { updateActivity, deleteActivity } from '../actions';
 import { ActivityForm } from '@/components/ActivityForm';
+import { requirePageUser } from '@/lib/session';
+import { returnFormError } from '@/lib/form-error';
+import { activityVersion } from '@/lib/activity-version';
+import { ActionForm } from '@/components/ActionForm';
 
 export default async function EditActivityPage({
   params,
 }: {
   params: Promise<{ site: string; id: string }>;
 }) {
+  await requirePageUser();
   const { site: siteId, id } = await params;
 
   const [activity, elders, topics] = await Promise.all([
@@ -33,12 +38,12 @@ export default async function EditActivityPage({
 
   async function updateAction(formData: FormData) {
     'use server';
-    await updateActivity(siteId, id, formData);
+    return returnFormError(() => updateActivity(siteId, id, formData));
   }
 
-  async function deleteAction() {
+  async function deleteAction(formData: FormData) {
     'use server';
-    await deleteActivity(siteId, id);
+    return returnFormError(() => deleteActivity(siteId, id, formData));
   }
 
   return (
@@ -49,6 +54,7 @@ export default async function EditActivityPage({
         <h1 className="text-xl font-bold text-gray-800 mb-6">編輯活動</h1>
         <ActivityForm
           action={updateAction}
+          version={activityVersion(activity)}
           elders={elders}
           topicSuggestions={buildActivityTopicOptions(topics)}
           topicManageHref={`/${siteId}/topics`}
@@ -77,14 +83,15 @@ export default async function EditActivityPage({
           draftStorageKey={`activity-draft:${siteId}:${id}`}
         />
 
-        <form action={deleteAction} className="mt-4">
+        <ActionForm action={deleteAction} className="mt-4">
+          <input type="hidden" name="baseVersion" value={activityVersion(activity)} />
           <button
             type="submit"
             className="w-full py-3 border border-red-200 text-red-600 rounded-lg hover:bg-red-50"
           >
             刪除活動
           </button>
-        </form>
+        </ActionForm>
       </div>
     </div>
   );

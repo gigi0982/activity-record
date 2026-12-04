@@ -123,7 +123,9 @@ export function AttachmentPdf2Form({
   const auditFilename = `${elderName}-服務使用說明暨同意書.pdf`;
 
   return (
-    <div className="space-y-6 px-5 py-5 sm:px-6">
+    <div className="space-y-6 px-5 py-5 sm:px-6 print:space-y-0 print:p-0">
+      {/* 只在這張表單掛載時生效：A4 滿版、不印網站頁首（其他列印頁仍靠頁首標示據點）。 */}
+      <style>{'@page { size: A4; margin: 0; } @media print { header { display: none; } }'}</style>
       <div className="print:hidden rounded-xl border border-emerald-100 bg-emerald-50/70 px-4 py-3 text-sm text-emerald-900">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -262,7 +264,7 @@ export function AttachmentPdf2Form({
         </div>
       </section>
 
-      <section className="space-y-6">
+      <section className="space-y-6 print:space-y-0">
         <AttachmentPdf2Preview
           signatureDataUrl={displayDraft.signatureDataUrl}
           signedDate={rocDateText}
@@ -350,8 +352,8 @@ function PdfPagePreview({
   const isSecondPage = imageUrl === ATTACHMENT_PDF2_PAGE_IMAGES[1];
 
   return (
-    <div className="mx-auto max-w-[900px] overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm print:break-after-page print:rounded-none print:border-0 print:shadow-none">
-      <div className="relative aspect-[1/1.414] w-full bg-white">
+    <div className="mx-auto max-w-[900px] overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm print:w-[min(100%,calc(100vh/1.415))] print:max-w-none print:break-after-page print:rounded-none print:border-0 print:shadow-none print:last:break-after-auto">
+      <div className="@container relative aspect-[1/1.414] w-full bg-white">
         <NextImage src={imageUrl} alt={alt} fill className="object-contain" priority />
         {isSecondPage ? (
           <>
@@ -402,10 +404,10 @@ function TextOverlay({ text, top, left, width }: { text?: string; top: number; l
   if (!text) return null;
   return (
     <div
-      className="absolute truncate text-[clamp(10px,1.35vw,18px)] font-medium leading-none text-black"
+      className="absolute truncate text-[1.9cqw] font-medium leading-none text-black"
       style={{
         ...overlayStyle({ top, left, width }),
-        transform: 'translateY(-0.55em)',
+        transform: 'translateY(-100%)',
       }}
     >
       {text}

@@ -7,14 +7,18 @@ import { canAccessSite } from '@/lib/auth';
 import { redirect } from 'next/navigation';
 import { getSiteConfig } from '@/config/sites';
 import { pushLineMessages, LineConfigurationError, LinePushError } from '@/lib/line';
-import {
-  buildDriverWeeklyDetailMessages,
-  buildDriverWeeklySummary,
-  buildDriverWeeklySummaryFlex,
-  getPublicAppUrl,
-} from '@/lib/driver-weekly-line';
+import { buildDriverWeeklySummaryFlex, driverPeriodLabel, getPublicAppUrl } from '@/lib/driver-weekly-line';
 import { getWeekRange } from '@/lib/utils';
+import {
+  deliverDriverStatement,
+  driverStatementContent,
+  getDriverWeekSummary,
+  prepareDriverStatement,
+} from '@/lib/driver-statement';
 import { assertDateNotMonthlyLocked } from '@/lib/monthly-lock-server';
+import { syncDriverDailyExpense } from '@/lib/driver-expense';
+import { BILLING_TX, isDriverWeekConfirmed } from '@/lib/billing-lock';
+import { QUICK_AUTO_DRIVER_NOTE } from '@/lib/quick-registration';
 
 function guard(siteId: string, user: Awaited<ReturnType<typeof requireUser>>) {
   if (!canAccessSite(user, siteId)) throw new Error('FORBIDDEN');
@@ -89,23 +93,26 @@ export async function createTrip(siteId: string, formData: FormData) {
 
   // 確認鎖定：若該日期已有「確認無誤」的週薪單，或該月份已月結鎖定，禁止新增
   const tripDate = new Date(date + 'T00:00:00.000Z');
-  await assertDateNotMonthlyLocked(siteId, tripDate, 'driverTrips');
-  const lockedCount = await prisma.driverWeeklyStatement.count({
-    where: { siteId, status: 'confirmed', weekStart: { lte: tripDate }, weekEnd: { gte: tripDate } },
-  });
-  if (lockedCount > 0) throw new Error('此週薪資已由司機確認無誤，無法新增趟次');
-
-  await prisma.driverTrip.create({
-    data: {
-      siteId,
-      date: new Date(date),
-      elderId,
-      direction,
-      fee,
-      notes: String(formData.get('notes') || '') || null,
-    },
-  });
+  // 車趟與當日駕駛薪資支出在同一個交易內更新，帳務才不會與週薪單脫節。
+  await prisma.$transaction(async (tx) => {
+    await assertDateNotMonthlyLocked(tx, siteId, tripDate, 'driverTrips');
+    // 新增車趟會連帶重寫當日駕駛薪資支出，收支鎖住的月份整筆拒絕。
+    await assertDateNotMonthlyLocked(tx, siteId, tripDate, 'finance');
+    if (await isDriverWeekConfirmed(tx, siteId, tripDate)) throw new Error('此週薪資已由司機確認無誤，無法新增趟次');
+    await tx.driverTrip.create({
+      data: {
+        siteId,
+        date: tripDate,
+        elderId,
+        direction,
+        fee,
+        notes: String(formData.get('notes') || '') || null,
+      },
+    });
+    await syncDriverDailyExpense(tx, siteId, tripDate);
+  }, BILLING_TX);
   revalidatePath(`/${siteId}/driver-report`);
+  revalidatePath(`/${siteId}/fees`);
 }
 
 export async function deleteTrip(siteId: string, id: string) {
@@ -113,17 +120,18 @@ export async function deleteTrip(siteId: string, id: string) {
   guard(siteId, user);
   const t = await prisma.driverTrip.findUnique({ where: { id } });
   if (!t || t.siteId !== siteId) throw new Error('NOT_FOUND');
+  // 快速登記帶入的車趟另有交通收入帳與後續趟次的自付額，只能回快速登記取消才會一起更正。
+  if (t.notes?.startsWith(QUICK_AUTO_DRIVER_NOTE)) throw new Error('快速登記帶入的車趟請回快速登記取消');
 
-  await assertDateNotMonthlyLocked(siteId, t.date, 'driverTrips');
-
-  // 確認鎖定
-  const lockedCount = await prisma.driverWeeklyStatement.count({
-    where: { siteId, status: 'confirmed', weekStart: { lte: t.date }, weekEnd: { gte: t.date } },
-  });
-  if (lockedCount > 0) throw new Error('此週薪資已由司機確認無誤，無法刪除趟次');
-
-  await prisma.driverTrip.delete({ where: { id } });
+  await prisma.$transaction(async (tx) => {
+    await assertDateNotMonthlyLocked(tx, siteId, t.date, 'driverTrips');
+    await assertDateNotMonthlyLocked(tx, siteId, t.date, 'finance');
+    if (await isDriverWeekConfirmed(tx, siteId, t.date)) throw new Error('此週薪資已由司機確認無誤，無法刪除趟次');
+    await tx.driverTrip.delete({ where: { id } });
+    await syncDriverDailyExpense(tx, siteId, t.date);
+  }, BILLING_TX);
   revalidatePath(`/${siteId}/driver-report`);
+  revalidatePath(`/${siteId}/fees`);
 }
 
 export async function createDriverLineRecipient(siteId: string, formData: FormData) {
@@ -208,113 +216,39 @@ export async function sendDriverWeeklyStatement(siteId: string, formData: FormDa
   }
 
   const weekRange = getWeekRange(week);
-  const trips = await prisma.driverTrip.findMany({
-    where: { siteId, date: { gte: weekRange.start, lt: weekRange.end } },
-    include: { elder: { select: { name: true } } },
-    orderBy: [{ date: 'asc' }, { createdAt: 'asc' }],
+  const siteData = await prisma.site.findUnique({ where: { id: siteId }, select: { name: true } });
+  const summary = await getDriverWeekSummary(siteId, weekRange.start);
+  const statement = await prepareDriverStatement({
+    siteId,
+    recipientId,
+    weekStart: weekRange.start,
+    weekEnd: weekRange.displayEnd,
+    summary,
   });
-
-  // 讀取據點費率（保底設定）
-  const siteData = await prisma.site.findUnique({ where: { id: siteId }, select: { feeRates: true, name: true } });
-  const feeRates = (siteData?.feeRates as Record<string, number> | null) ?? {};
-  const driverRates =
-    feeRates.driverFee > 0 && feeRates.driverMinDaily > 0
-      ? { perTrip: feeRates.driverFee, minDaily: feeRates.driverMinDaily }
-      : undefined;
-
-  const summary = buildDriverWeeklySummary(weekRange.start, trips, driverRates);
-  const token = crypto.randomUUID();
   const baseUrl = getPublicAppUrl();
-  const ackUrl = `${baseUrl}/driver-pay/${token}?action=ack`;
-  const detailUrl = `${baseUrl}/driver-pay/${token}?action=detail`;
 
-  const statement = await prisma.driverWeeklyStatement.create({
-    data: {
-      siteId,
-      recipientId,
-      weekStart: weekRange.start,
-      weekEnd: weekRange.displayEnd,
-      totalFee: summary.totalFee,
-      summaryJson: summary.days,
-      detailJson: summary.details,
-      token,
-      responseNote: null,
-    },
-  });
-
-  try {
-    await pushLineMessages(recipient.lineUserId, [
-      buildDriverWeeklySummaryFlex({
-        recipientName: recipient.displayName,
-        siteName: siteData?.name ?? getSiteConfig(siteId)?.name,
-        weekLabel: `${weekRange.start.toISOString().split('T')[0]} ～ ${weekRange.displayEnd.toISOString().split('T')[0]}`,
-        totalFee: summary.totalFee,
-        days: summary.days,
-        ackUrl,
-        detailUrl,
-        rates: driverRates,
-      }),
-    ], 'driver');
-  } catch (error) {
-    await prisma.driverWeeklyStatement.delete({ where: { id: statement.id } });
-    const reason =
-      error instanceof LineConfigurationError
-        ? 'missing-token'
-        : error instanceof LinePushError
-          ? 'send-failed'
-          : 'unknown';
-    redirect(`/${siteId}/driver-report?week=${encodeURIComponent(week)}&line=failed&reason=${reason}`);
-  }
-
-  await prisma.driverWeeklyStatement.update({
-    where: { id: statement.id },
-    data: {
-      summaryJson: summary.days,
-      detailJson: summary.details,
-    },
-  });
+  const { state, error } = await deliverDriverStatement(statement.id, recipient.lineUserId, [
+    buildDriverWeeklySummaryFlex({
+      recipientName: recipient.displayName,
+      siteName: siteData?.name ?? getSiteConfig(siteId)?.name,
+      weekLabel: driverPeriodLabel(statement.weekStart, statement.weekEnd, driverStatementContent(statement).days),
+      ...driverStatementContent(statement),
+      ackUrl: `${baseUrl}/driver-pay/${statement.token}?action=ack`,
+      detailUrl: `${baseUrl}/driver-pay/${statement.token}?action=detail`,
+    }),
+  ]);
 
   revalidatePath(`/${siteId}/driver-report`);
-  redirect(`/${siteId}/driver-report?week=${encodeURIComponent(week)}&line=sent`);
-}
-
-export async function sendDriverWeeklyDetailToLine(statementToken: string) {
-  const statement = await prisma.driverWeeklyStatement.findUnique({
-    where: { token: statementToken },
-    include: { recipient: true },
-  });
-  if (!statement || !statement.recipient.isActive) throw new Error('STATEMENT_NOT_FOUND');
-
-  // 讀取據點費率
-  const siteData = await prisma.site.findUnique({ where: { id: statement.recipient.siteId }, select: { feeRates: true } });
-  const feeRates = (siteData?.feeRates as Record<string, number> | null) ?? {};
-  const driverRates =
-    feeRates.driverFee > 0 && feeRates.driverMinDaily > 0
-      ? { perTrip: feeRates.driverFee, minDaily: feeRates.driverMinDaily }
-      : undefined;
-
-  const weekLabel = `${statement.weekStart.toISOString().split('T')[0]} ～ ${statement.weekEnd.toISOString().split('T')[0]}`;
-  const baseUrl = getPublicAppUrl();
-  const days = Array.isArray(statement.summaryJson) ? (statement.summaryJson as never[]) : [];
-  await pushLineMessages(
-    statement.recipient.lineUserId,
-    buildDriverWeeklyDetailMessages({
-      weekLabel,
-      totalFee: Number(statement.totalFee),
-      details: Array.isArray(statement.detailJson) ? (statement.detailJson as never[]) : [],
-      confirmUrl: `${baseUrl}/driver-pay/${statement.token}?action=confirm`,
-      issueUrl: `${baseUrl}/driver-pay/${statement.token}?action=issue`,
-      detailUrl: `${baseUrl}/driver-pay/${statement.token}`,
-      days,
-      rates: driverRates,
-    }),
-    'driver'
-  );
-
-  await prisma.driverWeeklyStatement.update({
-    where: { id: statement.id },
-    data: { detailSentAt: new Date() },
-  });
+  const base = `/${siteId}/driver-report?week=${encodeURIComponent(week)}`;
+  if (state === 'accepted') redirect(`${base}&line=sent`);
+  if (state === 'unknown') redirect(`${base}&line=unknown`);
+  const reason =
+    error instanceof LineConfigurationError
+      ? 'missing-token'
+      : error instanceof LinePushError
+        ? 'send-failed'
+        : 'unknown';
+  redirect(`${base}&line=failed&reason=${reason}`);
 }
 
 export async function toggleDriverAutoSend(siteId: string, enabled: boolean) {

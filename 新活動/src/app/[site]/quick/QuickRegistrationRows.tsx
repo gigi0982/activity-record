@@ -1,8 +1,9 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import {
   countQuickBillableTransportTrips,
+  quickRowFingerprint,
   shouldCreateQuickTransportTrips,
   type QuickMealSourceLabels,
   type QuickMealSource,
@@ -40,6 +41,8 @@ export type QuickRegistrationRow = {
   defaultSelfPM: boolean;
   defaultElderMealSource: QuickMealSource;
   defaultCaregiverMealSource: QuickMealSource;
+  ratingBaseAM: string;
+  ratingBasePM: string;
 };
 
 type RowState = {
@@ -61,14 +64,29 @@ const GRID_COLUMNS = '160px 180px repeat(2,96px) repeat(6,54px) repeat(2,140px)'
 
 export function QuickRegistrationRows({
   elders,
+  closedElderIds,
   elderMealSourceLabels,
   caregiverMealSourceLabels,
+  retiredElderSourceLabels,
+  retiredCaregiverSourceLabels,
 }: {
   elders: QuickRegistrationRow[];
+  closedElderIds: string[];
   elderMealSourceLabels: QuickMealSourceLabels;
   caregiverMealSourceLabels: QuickMealSourceLabels;
+  retiredElderSourceLabels: QuickMealSourceLabels;
+  retiredCaregiverSourceLabels: QuickMealSourceLabels;
 }) {
   const [rows, setRows] = useState<Record<string, RowState>>(() => buildInitialRows(elders));
+  // 開啟畫面當下的現況，儲存時伺服器用它判斷這段期間有沒有人改過。
+  const [bases] = useState(
+    () =>
+      new Map(
+        elders.map((elder) => [elder.id, { row: quickRowFingerprint(elder), ratingAM: elder.ratingBaseAM, ratingPM: elder.ratingBasePM }])
+      )
+  );
+  // 只有碰過的長者會送出重算；沒碰過的維持資料庫現值。
+  const [editedIds, setEditedIds] = useState<ReadonlySet<string>>(() => new Set());
 
   const quotaSummary = useMemo(
     () =>
@@ -119,6 +137,7 @@ export function QuickRegistrationRows({
   const quotaByElderId = new Map(quotaSummary.map((summary) => [summary.elderId, summary]));
 
   function updateRow(elderId: string, update: Partial<RowState>) {
+    setEditedIds((current) => (current.has(elderId) ? current : new Set(current).add(elderId)));
     setRows((current) => ({
       ...current,
       [elderId]: { ...getInitialRowState(elders.find((elder) => elder.id === elderId)), ...current[elderId], ...update },
@@ -131,6 +150,14 @@ export function QuickRegistrationRows({
 
   return (
     <>
+      {[...editedIds].map((elderId) => (
+        <Fragment key={elderId}>
+          <input type="hidden" name="edited" value={elderId} />
+          <input type="hidden" name="rowBase" value={`${elderId}|${bases.get(elderId)?.row ?? ''}`} />
+          <input type="hidden" name="ratingBaseAM" value={`${elderId}|${bases.get(elderId)?.ratingAM ?? ''}`} />
+          <input type="hidden" name="ratingBasePM" value={`${elderId}|${bases.get(elderId)?.ratingPM ?? ''}`} />
+        </Fragment>
+      ))}
       <div
         className="sticky top-0 z-20 grid border-b border-gray-200 bg-slate-100 text-center text-sm font-bold text-gray-600 shadow-sm"
         style={{ gridTemplateColumns: GRID_COLUMNS }}
@@ -170,6 +197,12 @@ export function QuickRegistrationRows({
                   )}
                   {elder.isForeign && (
                     <span className="rounded bg-sky-100 px-1.5 py-0.5 text-xs font-bold text-sky-700">外傭</span>
+                  )}
+                  {closedElderIds.includes(elder.id) && (
+                    <span className="rounded bg-gray-200 px-1.5 py-0.5 text-xs font-bold text-gray-600">已結案</span>
+                  )}
+                  {editedIds.has(elder.id) && (
+                    <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-xs font-bold text-emerald-700">已調整</span>
                   )}
                 </div>
               </div>
@@ -242,9 +275,10 @@ export function QuickRegistrationRows({
                 fieldName="mealSource"
                 elderId={elder.id}
                 elderName={elder.name}
-                mealSourceLabels={elderMealSourceLabels}
+                mealSourceLabels={withSavedSource(elderMealSourceLabels, retiredElderSourceLabels, elder.defaultElderMealSource)}
                 source={row.elderMealSource}
                 hasSelectedMeal={row.meal}
+                required={row.meal && editedIds.has(elder.id)}
                 helperText="長者餐來源"
                 onChange={(elderMealSource) => updateRow(elder.id, { elderMealSource })}
               />
@@ -252,9 +286,10 @@ export function QuickRegistrationRows({
                 fieldName="caregiverMealSource"
                 elderId={elder.id}
                 elderName={elder.name}
-                mealSourceLabels={caregiverMealSourceLabels}
+                mealSourceLabels={withSavedSource(caregiverMealSourceLabels, retiredCaregiverSourceLabels, elder.defaultCaregiverMealSource)}
                 source={row.caregiverMealSource}
                 hasSelectedMeal={row.caregiverMeal}
+                required={row.caregiverMeal && editedIds.has(elder.id)}
                 helperText="外傭餐來源"
                 onChange={(caregiverMealSource) => updateRow(elder.id, { caregiverMealSource })}
               />
@@ -264,6 +299,11 @@ export function QuickRegistrationRows({
       </div>
     </>
   );
+}
+
+function withSavedSource(labels: QuickMealSourceLabels, allLabels: QuickMealSourceLabels, saved: QuickMealSource) {
+  if (!saved || saved in labels) return labels;
+  return { ...labels, [saved]: `${allLabels[saved] ?? saved}（已停用）` };
 }
 
 function buildInitialRows(elders: QuickRegistrationRow[]) {
@@ -382,6 +422,7 @@ function QuickMealSourceSelect({
   mealSourceLabels,
   source,
   hasSelectedMeal,
+  required,
   helperText,
   onChange,
 }: {
@@ -391,6 +432,8 @@ function QuickMealSourceSelect({
   mealSourceLabels: QuickMealSourceLabels;
   source: QuickMealSource;
   hasSelectedMeal: boolean;
+  /** 沒調整的列不會寫入，舊資料缺廠商不能擋住別人的登記。 */
+  required: boolean;
   helperText: string;
   onChange: (source: QuickMealSource) => void;
 }) {
@@ -400,7 +443,7 @@ function QuickMealSourceSelect({
         name={fieldName}
         aria-label={`${elderName} ${helperText}`}
         value={source ? `${elderId}|${source}` : ''}
-        required={hasSelectedMeal}
+        required={required}
         onChange={(event) => {
           const [, nextSource] = event.currentTarget.value.split('|');
           onChange((nextSource as QuickMealSource | undefined) ?? '');

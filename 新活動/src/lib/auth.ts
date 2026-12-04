@@ -48,19 +48,32 @@ function buildTrustedDeviceUserAgentHash(userAgent: string | null): string {
   return createHash('sha256').update(String(userAgent || '')).digest('hex');
 }
 
-export async function createSessionToken(user: SessionUser): Promise<string> {
-  return await new SignJWT({ ...user })
+/** 密碼雜湊的指紋：重設密碼後指紋改變，舊 session 即失效（不需新增資料庫欄位）。 */
+export function sessionVersion(passwordHash: string): string {
+  return createHash('sha256').update(passwordHash).digest('base64url').slice(0, 16);
+}
+
+/** 帳號仍啟用、且密碼自簽發後未重設，session 才有效。 */
+export function isSessionStillValid(
+  session: { sv?: string },
+  account: { isActive: boolean; passwordHash: string } | null
+): boolean {
+  return Boolean(account?.isActive && session.sv === sessionVersion(account.passwordHash));
+}
+
+export async function createSessionToken(user: SessionUser, version: string): Promise<string> {
+  return await new SignJWT({ ...user, sv: version })
     .setProtectedHeader({ alg: 'HS256' })
     .setIssuedAt()
     .setExpirationTime(`${SESSION_MAX_AGE}s`)
     .sign(getPrimaryAuthSecret());
 }
 
-export async function verifySessionToken(token: string): Promise<SessionUser | null> {
+export async function verifySessionToken(token: string): Promise<(SessionUser & { sv?: string }) | null> {
   for (const secret of getAuthSecretValues()) {
     try {
       const { payload } = await jwtVerify(token, new TextEncoder().encode(secret));
-      return payload as unknown as SessionUser;
+      return payload as unknown as SessionUser & { sv?: string };
     } catch {}
   }
   return null;

@@ -1,5 +1,7 @@
-import { createHmac, timingSafeEqual } from 'crypto';
+import { createHash, createHmac, timingSafeEqual } from 'crypto';
 import { NextResponse } from 'next/server';
+import { Prisma } from '@prisma/client';
+import { writeAuditLog } from '@/lib/audit-log';
 import { prisma } from '@/lib/prisma';
 import { parseLineReceiptText } from '@/lib/line-receipt-draft';
 import { parseLineBindingCodeInput } from '@/lib/line-binding-code';
@@ -107,6 +109,30 @@ async function fetchLineImageDataUrl(messageId: string, accessToken: string | un
   return `data:${contentType};base64,${buffer.toString('base64')}`;
 }
 
+/** 由 LINE messageId 推導草稿主鍵：同一則訊息重送時由資料庫主鍵擋掉重複草稿（不需新增索引）。 */
+export function buildLineDraftId(messageId: string) {
+  const hex = createHash('sha256').update(`line-message:${messageId}`).digest('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+async function createDraftOnce(
+  messageId: string | undefined,
+  buildData: () => Promise<Prisma.LineReceiptDraftUncheckedCreateInput>
+) {
+  if (messageId) {
+    const existing = await prisma.lineReceiptDraft.findFirst({ where: { messageId }, select: { id: true } });
+    if (existing) return existing;
+  }
+  const id = messageId ? buildLineDraftId(messageId) : undefined;
+  const data = await buildData();
+  try {
+    return await prisma.lineReceiptDraft.create({ data: { ...data, id }, select: { id: true } });
+  } catch (error) {
+    if (id && error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') return { id };
+    throw error;
+  }
+}
+
 async function createTextReceiptDraft({
   userId,
   displayName,
@@ -119,19 +145,17 @@ async function createTextReceiptDraft({
   rawText: string;
 }) {
   const parsed = parseLineReceiptText(rawText);
-  return prisma.lineReceiptDraft.create({
-    data: {
-      lineUserId: userId,
-      displayName,
-      messageType: 'text',
-      messageId,
-      rawText: rawText.slice(0, 1000),
-      suggestedType: parsed.suggestedType ?? undefined,
-      suggestedSiteId: parsed.suggestedSiteId ?? undefined,
-      suggestedCategory: parsed.suggestedCategory ?? undefined,
-      suggestedAmount: parsed.suggestedAmount ?? undefined,
-    },
-  });
+  return createDraftOnce(messageId, async () => ({
+    lineUserId: userId,
+    displayName,
+    messageType: 'text',
+    messageId,
+    rawText: rawText.slice(0, 1000),
+    suggestedType: parsed.suggestedType ?? undefined,
+    suggestedSiteId: parsed.suggestedSiteId ?? undefined,
+    suggestedCategory: parsed.suggestedCategory ?? undefined,
+    suggestedAmount: parsed.suggestedAmount ?? undefined,
+  }));
 }
 
 async function storeReceiptImage(imageDataUrl: string | null) {
@@ -163,19 +187,16 @@ async function createImageReceiptDraft({
   messageId: string;
   accessToken: string | undefined;
 }) {
-  const imageDataUrl = await fetchLineImageDataUrl(messageId, accessToken);
-  return prisma.lineReceiptDraft.create({
-    data: {
-      lineUserId: userId,
-      displayName,
-      messageType: 'image',
-      messageId,
-      // 發票/收據屬財務憑證，存進私有 bucket，欄位只保留參照；
-      // Storage 不可用時退回內嵌 base64，避免收不到家屬傳來的憑證。
-      imageDataUrl: await storeReceiptImage(imageDataUrl),
-      suggestedType: 'expense',
-    },
-  });
+  return createDraftOnce(messageId, async () => ({
+    lineUserId: userId,
+    displayName,
+    messageType: 'image',
+    messageId,
+    // 發票/收據屬財務憑證，存進私有 bucket，欄位只保留參照；
+    // Storage 不可用時退回內嵌 base64，避免收不到家屬傳來的憑證。
+    imageDataUrl: await storeReceiptImage(await fetchLineImageDataUrl(messageId, accessToken)),
+    suggestedType: 'expense',
+  }));
 }
 
 function buildFamilyWelcomeCard(userId: string) {
@@ -484,11 +505,16 @@ function buildAccountingDraftCreatedCard(draftId: string, summaryLines: string[]
 
 async function replyMessage(replyToken: string, messages: unknown[], accessToken: string | undefined) {
   if (!accessToken || !replyToken) return;
-  await fetch('https://api.line.me/v2/bot/message/reply', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
-    body: JSON.stringify({ replyToken, messages }),
-  });
+  // 回覆只是通知：失敗不可讓已寫入的資料被視為處理失敗。
+  try {
+    await fetch('https://api.line.me/v2/bot/message/reply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` },
+      body: JSON.stringify({ replyToken, messages }),
+    });
+  } catch (error) {
+    console.error('LINE reply failed:', error);
+  }
 }
 
 async function handleElderBindingCode(
@@ -686,6 +712,25 @@ async function handleEvent(event: Record<string, unknown>, config: LineChannelCo
   await handleFamilyEvent(event, config);
 }
 
+/** 失敗事件寫入稽核紀錄供追查（/admin/audit）。 */
+async function recordFailedEvent(event: Record<string, unknown>, purpose: LineWebhookPurpose, reason: unknown) {
+  console.error(`LINE ${purpose} event failed:`, reason);
+  const message = event.message as Record<string, unknown> | undefined;
+  await writeAuditLog({
+    action: 'lineWebhook.event_failed',
+    targetType: 'lineWebhook',
+    targetId: String(event.webhookEventId ?? message?.id ?? ''),
+    metadata: {
+      purpose,
+      eventType: event.type,
+      messageId: message?.id,
+      messageType: message?.type,
+      error: reason instanceof Error ? reason.message.slice(0, 300) : String(reason).slice(0, 300),
+    },
+    severity: 'warning',
+  });
+}
+
 export function createLineWebhookHandlers(configFactory: () => LineChannelConfig) {
   return {
     GET() {
@@ -709,10 +754,17 @@ export function createLineWebhookHandlers(configFactory: () => LineChannelConfig
         return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 });
       }
 
-      if (Array.isArray(body.events)) {
-        await Promise.allSettled(body.events.map((event) => handleEvent(event, config)));
+      const events = Array.isArray(body.events) ? body.events : [];
+      const results = await Promise.allSettled(events.map((event) => handleEvent(event, config)));
+      let failed = 0;
+      for (const [index, result] of results.entries()) {
+        if (result.status !== 'rejected') continue;
+        failed += 1;
+        await recordFailedEvent(events[index], config.purpose, result.reason);
       }
 
+      // 有事件沒處理完就回非 2xx，LINE 開啟「重送」後會補送；已建立的草稿不會重複。
+      if (failed > 0) return NextResponse.json({ ok: false, failed }, { status: 500 });
       return NextResponse.json({ ok: true });
     },
   };

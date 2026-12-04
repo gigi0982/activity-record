@@ -1,83 +1,54 @@
+import { todayTW } from './utils';
+
 export const SERVICE_APPLICATION_PDF_URL = '/forms/service-application-first-two-pages.pdf';
 export const SERVICE_APPLICATION_PAGE_IMAGES = [
   '/forms/service-application-page-1.png',
   '/forms/service-application-page-2.png',
 ] as const;
 
+// 原始 PDF 的前言寫死「羅東」，只有這個據點能提供原始檔。
+export const SERVICE_APPLICATION_TEMPLATE_SITE_ID = 'luodong';
+
+export type SiteNameSlot = {
+  x: number;
+  width: number;
+  baseline: number;
+  fontSize: number;
+  bold?: boolean;
+  cover?: { x: number; y: number; width: number; height: number };
+};
+
+export const SERVICE_APPLICATION_PAGE_SIZE = { width: 1240, height: 1754 } as const;
+
+// 兩頁底圖上要填據點簡稱的位置（底圖保留「樂智據點」），單位是底圖像素：x/width 是可用寬度，baseline 是字底。
+// cover 表示底圖那裡原本印著「羅東」，要先蓋白；其餘是空白底線。
+export const SERVICE_APPLICATION_SITE_NAME_SLOTS: readonly (readonly SiteNameSlot[])[] = [
+  [
+    { x: 498, width: 94, baseline: 203, fontSize: 36.5, bold: true }, // 標題
+    { x: 334.25, width: 58, baseline: 373, fontSize: 29.5, cover: { x: 333.5, y: 344, width: 59.5, height: 37 } }, // 前言
+    { x: 238, width: 58, baseline: 749, fontSize: 29.5 }, // 第 2 點
+  ],
+  [{ x: 393, width: 73, baseline: 273, fontSize: 28 }], // 第二頁第一個同意事項
+];
+
+// 座標是第二頁底圖的百分比：文字的 top 是底線（日期列為字底），文字底部貼齊；勾選框的 left/top 是方框中心。
 export const SERVICE_APPLICATION_OVERLAY = {
-  consentRules: {
-    left: 19.6,
-    top: 14.3,
-  },
-  consentEmergency: {
-    left: 19.6,
-    top: 20.8,
-  },
-  consentPhoto: {
-    left: 19.6,
-    top: 28.1,
-  },
-  elderName: {
-    left: 27.2,
-    top: 43.2,
-    width: 25.2,
-  },
-  familyName: {
-    left: 63.8,
-    top: 43.2,
-    width: 21.2,
-  },
-  elderIdentityNumber: {
-    left: 34.2,
-    top: 48.3,
-    width: 18.6,
-  },
-  familyIdentityNumber: {
-    left: 71.7,
-    top: 48.3,
-    width: 13.1,
-  },
-  elderPhone: {
-    left: 31.7,
-    top: 53.4,
-    width: 21.1,
-  },
-  familyPhone: {
-    left: 69.4,
-    top: 53.4,
-    width: 15.4,
-  },
-  consentSelfName: {
-    left: 35.1,
-    top: 58.7,
-    width: 22.4,
-  },
-  consentFamilyName: {
-    left: 35.1,
-    top: 63.7,
-    width: 22.4,
-  },
-  familySignature: {
-    left: 34.2,
-    top: 60.9,
-    width: 24.8,
-    height: 5.3,
-  },
-  dateYear: {
-    left: 43.8,
-    top: 78.6,
-    width: 10,
-  },
-  dateMonth: {
-    left: 66.6,
-    top: 78.6,
-    width: 7,
-  },
-  dateDay: {
-    left: 82,
-    top: 78.6,
-    width: 5,
-  },
+  consentRules: { left: 21.05, top: 14.9 },
+  consentEmergency: { left: 21.05, top: 19.2 },
+  consentPhoto: { left: 21.05, top: 27.75 },
+  elderName: { left: 27.2, top: 43.04, width: 25.2 },
+  familyName: { left: 64.7, top: 43.04, width: 19.8 },
+  elderIdentityNumber: { left: 34.2, top: 48.06, width: 18.5 },
+  familyIdentityNumber: { left: 71.7, top: 48.06, width: 13.2 },
+  elderPhone: { left: 31.8, top: 53.02, width: 20.9 },
+  familyPhone: { left: 69.4, top: 53.02, width: 15.5 },
+  consentSelfName: { left: 35.4, top: 58.04, width: 22 },
+  // 家屬線留給手寫簽名，打字姓名放在線的右側，兩者才不會疊在一起。
+  consentFamilyName: { left: 58.2, top: 62.88, width: 26 },
+  familySignature: { left: 35.1, top: 59, width: 22.4, height: 4.9 },
+  dateYear: { left: 32.6, top: 72.92, width: 17 },
+  dateMonth: { left: 51.7, top: 72.92, width: 16.8 },
+  dateDay: { left: 70, top: 72.92, width: 13.1 },
 } as const;
 
 export type ElderApplicationSeed = {
@@ -159,7 +130,7 @@ const BOOLEAN_KEYS = [
 ] as const satisfies ReadonlyArray<keyof ServiceApplicationDraftState>;
 
 function todayString() {
-  return new Date().toISOString().split('T')[0];
+  return todayTW();
 }
 
 export function createDefaultServiceApplicationDraft(
@@ -229,5 +200,7 @@ export function mergeServiceApplicationDraft(
   return {
     ...base,
     ...sanitizeServiceApplicationDraft(value),
+    // 畫面上不能編輯，一律跟著長者主檔：舊草稿不可以把改名前的名字印在同意書上。
+    consentSelfName: base.consentSelfName,
   };
 }

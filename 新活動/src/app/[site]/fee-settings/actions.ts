@@ -30,9 +30,14 @@ export async function updateFeeRates(siteId: string, formData: FormData) {
     notes: String(formData.get('notes') || ''),
   };
 
-  await prisma.site.update({
-    where: { id: siteId },
-    data: { feeRates: rates },
+  await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM sites WHERE id = ${siteId} FOR UPDATE`;
+    const site = await tx.site.findUniqueOrThrow({ where: { id: siteId }, select: { feeRates: true } });
+    // 整張費率一起送出，舊畫面會把別人剛改的單價寫回原樣。
+    if (formData.get('base') !== JSON.stringify(site.feeRates)) {
+      throw new Error('費率在你開啟畫面後已被更新，這次沒有儲存。請記下要改的數字，重新整理頁面後再填。');
+    }
+    await tx.site.update({ where: { id: siteId }, data: { feeRates: rates } });
   });
 
   revalidatePath(`/${siteId}/fee-settings`);

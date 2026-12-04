@@ -3,8 +3,8 @@ import { notFound } from 'next/navigation';
 import { Building2, Search, Wallet } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
 import { BackLink } from '@/components/BackLink';
-import { getCurrentUser } from '@/lib/session';
-import { rocYearMonthToLabel } from '@/lib/bd03-allocation';
+import { requirePageUser } from '@/lib/session';
+import { BD03_BASELINE_YYYMM, rocYearMonthToLabel } from '@/lib/bd03-allocation';
 import { normalizePage } from '@/lib/pagination';
 import { Pagination } from '@/components/Pagination';
 import { Bd03QuotaEditor } from './Bd03QuotaEditor';
@@ -22,8 +22,8 @@ export default async function AdminBd03Page({
 }: {
   searchParams: Promise<{ q?: string; siteId?: string; page?: string }>;
 }) {
-  const me = await getCurrentUser();
-  if (!me || me.role !== 'superAdmin') notFound();
+  const me = await requirePageUser();
+  if (me.role !== 'superAdmin') notFound();
 
   const sp = await searchParams;
   const keyword = String(sp.q || '').trim();
@@ -80,7 +80,7 @@ export default async function AdminBd03Page({
 
   const allocationSummary = await prisma.elderBd03Allocation.groupBy({
     by: ['elderId'],
-    where: { elderId: { in: elders.map((elder) => elder.id) } },
+    where: { elderId: { in: elders.map((elder) => elder.id) }, yyymm: { gt: BD03_BASELINE_YYYMM } },
     _count: { _all: true },
     _max: { yyymm: true },
   });
@@ -111,6 +111,7 @@ export default async function AdminBd03Page({
             </h1>
             <p className="mt-2 text-sm leading-6 text-gray-600">
               超級管理員可在這裡跨五個據點查長者、直接看到據點名稱，並直接修改 BD03 額度，不必先切回各據點主檔。
+              計費依服務月份取匯入的分配額度（該月沒匯入就沿用之前最近一次）。首次匯入時會保存原本的主檔額度供更早的月份使用；這裡的手動額度只在查不到分配紀錄時使用（例如從未匯入的長者）。
             </p>
           </div>
           <div className="rounded-2xl bg-amber-50 px-4 py-3 text-sm text-amber-800">

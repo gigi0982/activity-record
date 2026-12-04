@@ -3,21 +3,19 @@ import { notFound } from 'next/navigation';
 import { DollarSign, Inbox } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
 import { BackLink } from '@/components/BackLink';
-import { getCurrentUser } from '@/lib/session';
-import { getMonthRange } from '@/lib/utils';
+import { requirePageUser } from '@/lib/session';
+import { getMonthRange, todayTW } from '@/lib/utils';
 
 export default async function AdminFinancePage({
   searchParams,
 }: {
   searchParams: Promise<{ month?: string }>;
 }) {
-  const me = await getCurrentUser();
-  if (!me || (me.role !== 'superAdmin' && me.role !== 'financeAdmin')) notFound();
+  const me = await requirePageUser();
+  if (me.role !== 'superAdmin' && me.role !== 'financeAdmin') notFound();
 
   const sp = await searchParams;
-  const now = new Date();
-  const defaultMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-  const month = sp.month || defaultMonth;
+  const month = sp.month || todayTW().slice(0, 7);
   const { start, end } = getMonthRange(month);
 
   const sites = await prisma.site.findMany({ orderBy: { name: 'asc' } });

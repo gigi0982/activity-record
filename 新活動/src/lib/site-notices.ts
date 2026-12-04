@@ -1,7 +1,7 @@
 import { cache } from 'react';
 import { prisma } from './prisma';
 import { buildAssessmentScalesHref } from './assessment-links';
-import { formatDateInput, startOfUtcDay } from './date-utils';
+import { formatDateInput } from './date-utils';
 import { normalizeCdrAssessmentRecords, normalizeSiteAssessmentRecords, normalizeAdlAssessmentRecords, normalizeIadlAssessmentRecords } from './elder-assessment';
 import {
   buildAssessmentFrequencyReminders,
@@ -9,8 +9,9 @@ import {
   type AssessmentFrequencyReminder,
 } from './elder-assessment-reminders';
 import { getCertificateReminder } from './elder-support';
-import { getCareVisitReminder, normalizeCareVisitRecords, normalizeCaregiverBurdenScaleRecords, normalizeSatisfactionSurveyRecords } from './elder-care';
+import { getCareVisitReminder, mergeCaregiverBurdenHistory, normalizeCareVisitRecords, normalizeCaregiverBurdenScaleRecords, normalizeSatisfactionSurveyRecords } from './elder-care';
 import { buildReminderKey } from './reminder-dismissals';
+import { todayTWDate } from './utils';
 
 export type ManualSiteNotice = {
   id: string;
@@ -70,8 +71,8 @@ export type CareVisitReminderNotice = {
 };
 
 export const getSiteNoticeBundle = cache(async (siteId: string) => {
-  const today = startOfUtcDay(new Date());
-  const [manualNotices, elders] = await Promise.all([
+  const today = todayTWDate();
+  const [manualNotices, elders, submittedBurdenSurveys] = await Promise.all([
     prisma.siteNotice.findMany({
       where: {
         siteId,
@@ -121,7 +122,16 @@ export const getSiteNoticeBundle = cache(async (siteId: string) => {
       },
       orderBy: { name: 'asc' },
     }),
+    // 家屬線上填寫的照顧者負荷量表也算「已評估」，否則剛填完仍會被提醒。
+    prisma.caregiverBurdenSurvey.findMany({
+      where: { siteId, submittedAt: { not: null }, totalScore: { not: null } },
+      select: { elderId: true, submittedAt: true, totalScore: true },
+    }),
   ]);
+  const onlineBurdenByElder = new Map<string, typeof submittedBurdenSurveys>();
+  for (const survey of submittedBurdenSurveys) {
+    onlineBurdenByElder.set(survey.elderId, [...(onlineBurdenByElder.get(survey.elderId) ?? []), survey]);
+  }
 
   const formattedManualNotices: ManualSiteNotice[] = manualNotices.map((notice) => ({
     id: notice.id,
@@ -244,7 +254,10 @@ export const getSiteNoticeBundle = cache(async (siteId: string) => {
     const adlRecords = normalizeAdlAssessmentRecords(elder.adlAssessmentRecords);
     const iadlRecords = normalizeIadlAssessmentRecords(elder.iadlAssessmentRecords);
     const satisfactionRecords = normalizeSatisfactionSurveyRecords(elder.satisfactionSurveys);
-    const caregiverBurdenRecords = normalizeCaregiverBurdenScaleRecords(elder.caregiverBurdenScales);
+    const caregiverBurdenRecords = mergeCaregiverBurdenHistory(
+      normalizeCaregiverBurdenScaleRecords(elder.caregiverBurdenScales),
+      onlineBurdenByElder.get(elder.id) ?? []
+    );
 
     return buildAssessmentFrequencyReminders({
       elderId: elder.id,

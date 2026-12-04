@@ -1,12 +1,15 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { pushLineMessages } from '@/lib/line';
+import { BILLING_TX, lockSiteBilling } from '@/lib/billing-lock';
+import { buildDriverWeeklySummaryFlex, driverPeriodLabel, getPublicAppUrl } from '@/lib/driver-weekly-line';
+import { getCurrentWeekInput, getWeekRange } from '@/lib/utils';
 import {
-  buildDriverWeeklySummary,
-  buildDriverWeeklySummaryFlex,
-  getPublicAppUrl,
-} from '@/lib/driver-weekly-line';
-import { getCurrentWeekInput, getWeekRange, formatWeekLabel } from '@/lib/utils';
+  deliverDriverStatement,
+  driverStatementContent,
+  getDriverWeekSummary,
+  prepareDriverStatement,
+} from '@/lib/driver-statement';
+import { getDriverSendState } from '@/lib/driver-statement-state';
 
 export const dynamic = 'force-dynamic';
 
@@ -23,15 +26,14 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
-  const now = new Date();
-  const week = getCurrentWeekInput(now);
+  const week = getCurrentWeekInput();
   const weekRange = getWeekRange(week);
-  const weekLabel = formatWeekLabel(week);
+  const weekLabel = driverPeriodLabel(weekRange.start, weekRange.displayEnd);
   const baseUrl = getPublicAppUrl();
 
   // 找出所有開啟自動發送的據點
   const sites = await prisma.site.findMany({
-    select: { id: true, name: true, features: true, feeRates: true },
+    select: { id: true, name: true, features: true },
   });
 
   const autoSendSites = sites.filter((site) => {
@@ -48,61 +50,47 @@ export async function GET(request: Request) {
     });
 
     for (const recipient of recipients) {
-      // 本週已發送過就跳過
-      const existing = await prisma.driverWeeklyStatement.findFirst({
-        where: { siteId: site.id, recipientId: recipient.id, weekStart: weekRange.start },
-      });
-      if (existing) {
-        results.push({ siteId: site.id, recipientId: recipient.id, name: recipient.displayName ?? '', success: false, error: 'already_sent' });
-        continue;
-      }
-
       try {
-        const trips = await prisma.driverTrip.findMany({
-          where: { siteId: site.id, date: { gte: weekRange.start, lt: weekRange.end } },
-          include: { elder: { select: { name: true } } },
-          orderBy: [{ date: 'asc' }, { createdAt: 'asc' }],
-        });
+        // 查重和建立在同一把據點鎖內，重疊執行的排程只有一個會建立並推播。
+        const { blocking, statement } = await prisma.$transaction(async (tx) => {
+          await lockSiteBilling(tx, site.id);
+          // 只有「明確失敗」的可以自動補送；已受理、待送、結果未知都不重送。
+          const existing = await tx.driverWeeklyStatement.findMany({
+            where: { siteId: site.id, recipientId: recipient.id, weekStart: weekRange.start },
+            select: { status: true, responseNote: true },
+          });
+          const blocking = existing.map(getDriverSendState).find((state) => state !== 'failed');
+          if (blocking) return { blocking, statement: null };
+          const summary = await getDriverWeekSummary(site.id, weekRange.start, tx);
+          const statement = await prepareDriverStatement(
+            { siteId: site.id, recipientId: recipient.id, weekStart: weekRange.start, weekEnd: weekRange.displayEnd, summary },
+            tx
+          );
+          return { blocking: null, statement };
+        }, BILLING_TX);
+        if (!statement) {
+          results.push({ siteId: site.id, recipientId: recipient.id, name: recipient.displayName ?? '', success: false, error: `already_${blocking}` });
+          continue;
+        }
 
-        const feeRates = (site.feeRates as Record<string, number> | null) ?? {};
-        const driverRates =
-          feeRates.driverFee > 0 && feeRates.driverMinDaily > 0
-            ? { perTrip: feeRates.driverFee, minDaily: feeRates.driverMinDaily }
-            : undefined;
-
-        const summary = buildDriverWeeklySummary(weekRange.start, trips, driverRates);
-        const token = crypto.randomUUID();
-        const ackUrl = `${baseUrl}/driver-pay/${token}?action=ack`;
-        const detailUrl = `${baseUrl}/driver-pay/${token}?action=detail`;
-
-        await prisma.driverWeeklyStatement.create({
-          data: {
-            siteId: site.id,
-            recipientId: recipient.id,
-            weekStart: weekRange.start,
-            weekEnd: weekRange.displayEnd,
-            totalFee: summary.totalFee,
-            summaryJson: summary.days,
-            detailJson: summary.details,
-            token,
-            responseNote: null,
-          },
-        });
-
-        await pushLineMessages(recipient.lineUserId, [
+        const { state } = await deliverDriverStatement(statement.id, recipient.lineUserId, [
           buildDriverWeeklySummaryFlex({
             recipientName: recipient.displayName,
             siteName: site.name,
-            weekLabel,
-            totalFee: summary.totalFee,
-            days: summary.days,
-            ackUrl,
-            detailUrl,
-            rates: driverRates,
+            weekLabel: driverPeriodLabel(statement.weekStart, statement.weekEnd, driverStatementContent(statement).days),
+            ...driverStatementContent(statement),
+            ackUrl: `${baseUrl}/driver-pay/${statement.token}?action=ack`,
+            detailUrl: `${baseUrl}/driver-pay/${statement.token}?action=detail`,
           }),
-        ], 'driver');
+        ]);
 
-        results.push({ siteId: site.id, recipientId: recipient.id, name: recipient.displayName ?? '', success: true });
+        results.push({
+          siteId: site.id,
+          recipientId: recipient.id,
+          name: recipient.displayName ?? '',
+          success: state === 'accepted',
+          ...(state === 'accepted' ? {} : { error: state }),
+        });
       } catch (error) {
         results.push({
           siteId: site.id,

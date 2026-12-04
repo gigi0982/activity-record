@@ -1,28 +1,26 @@
 import { GitCompare } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
 import { BackLink } from '@/components/BackLink';
-
-function getQuarterRange(year: number, q: number) {
-  const startMonth = (q - 1) * 3;
-  return {
-    start: new Date(year, startMonth, 1),
-    end: new Date(year, startMonth + 3, 1),
-  };
-}
+import { requirePageUser } from '@/lib/session';
+import { isAttendedParticipant } from '@/lib/quick-registration';
+import { getQuarterRange, todayTW } from '@/lib/utils';
 
 async function statsFor(siteId: string, year: number, q: number) {
   const { start, end } = getQuarterRange(year, q);
   const activities = await prisma.activity.findMany({
     where: { siteId, date: { gte: start, lt: end } },
-    include: { _count: { select: { participants: true } }, participants: true },
+    select: { participants: { select: { notes: true, focusScore: true } } },
   });
   const total = activities.length;
-  const participants = activities.reduce((s, a) => s + a._count.participants, 0);
+  const participants = activities.reduce(
+    (s, a) => s + a.participants.filter((p) => isAttendedParticipant(p.notes)).length,
+    0
+  );
   let sumFocus = 0;
   let cnt = 0;
   for (const a of activities) {
     for (const p of a.participants) {
-      if (p.focusScore) {
+      if (p.focusScore && isAttendedParticipant(p.notes)) {
         sumFocus += p.focusScore;
         cnt++;
       }
@@ -42,13 +40,15 @@ export default async function ComparePage({
   params: Promise<{ site: string }>;
   searchParams: Promise<{ y1?: string; q1?: string; y2?: string; q2?: string }>;
 }) {
+  await requirePageUser();
   const { site: siteId } = await params;
   const sp = await searchParams;
-  const now = new Date();
-  const thisQ = Math.floor(now.getMonth() / 3) + 1;
-  const y1 = Number(sp.y1 || now.getFullYear());
+  const today = todayTW();
+  const thisYear = Number(today.slice(0, 4));
+  const thisQ = Math.ceil(Number(today.slice(5, 7)) / 3);
+  const y1 = Number(sp.y1 || thisYear);
   const q1 = Number(sp.q1 || thisQ);
-  const y2 = Number(sp.y2 || (thisQ === 1 ? now.getFullYear() - 1 : now.getFullYear()));
+  const y2 = Number(sp.y2 || (thisQ === 1 ? thisYear - 1 : thisYear));
   const q2 = Number(sp.q2 || (thisQ === 1 ? 4 : thisQ - 1));
 
   const [s1, s2] = await Promise.all([statsFor(siteId, y1, q1), statsFor(siteId, y2, q2)]);

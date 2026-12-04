@@ -2,12 +2,12 @@ import { notFound } from 'next/navigation';
 import { ShieldCheck } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
 import { BackLink } from '@/components/BackLink';
-import { getCurrentUser } from '@/lib/session';
+import { requirePageUser } from '@/lib/session';
 import { createUser, resetPassword, toggleUserActive } from './actions';
 
 export default async function AdminUsersPage() {
-  const me = await getCurrentUser();
-  if (!me || me.role !== 'superAdmin') notFound();
+  const me = await requirePageUser();
+  if (me.role !== 'superAdmin') notFound();
 
   const [users, sites] = await Promise.all([
     prisma.user.findMany({

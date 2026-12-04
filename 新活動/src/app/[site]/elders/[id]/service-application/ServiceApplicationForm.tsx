@@ -2,16 +2,12 @@
 
 import NextImage from 'next/image';
 import Link from 'next/link';
-import {
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type PointerEvent as ReactPointerEvent,
-} from 'react';
-import { CheckCircle2, ExternalLink, RotateCcw, Save, Signature, Trash2 } from 'lucide-react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { flushSync } from 'react-dom';
+import { CheckCircle2, ExternalLink, Printer, RotateCcw, Save, Signature } from 'lucide-react';
 import { PrintButton } from '@/components/PrintButton';
+import { SignaturePad } from '@/components/SignaturePad';
+import { getSiteShortName } from '@/config/sites';
 import {
   type ElderApplicationSeed,
   type ServiceApplicationDraftState,
@@ -19,6 +15,10 @@ import {
   mergeServiceApplicationDraft,
   SERVICE_APPLICATION_OVERLAY,
   SERVICE_APPLICATION_PAGE_IMAGES,
+  SERVICE_APPLICATION_PAGE_SIZE,
+  SERVICE_APPLICATION_SITE_NAME_SLOTS,
+  SERVICE_APPLICATION_TEMPLATE_SITE_ID,
+  type SiteNameSlot,
 } from '@/lib/service-application';
 
 function storageKey(siteId: string, elderId: string) {
@@ -127,10 +127,47 @@ export function ServiceApplicationForm({
   const rocDate = formatRocDateParts(displayDraft.signatureDate);
   const canExportPdf = Boolean(displayDraft.signatureDataUrl && displayDraft.signatureName.trim());
   const auditFilename = `${elder.name}-服務申請表.pdf`;
+  const siteShortName = getSiteShortName(siteId);
+  const [blankMode, setBlankMode] = useState(false);
+
+  function printBlankForm() {
+    // 先同步換成空白版再開列印視窗。平板的 window.print() 不一定會暫停程式，
+    // 所以印完不自動切回（由使用者按「返回填寫版」），避免空白表印到長者資料。
+    flushSync(() => setBlankMode(true));
+    window.scrollTo(0, 0);
+    logServiceApplicationDownload({ siteId, elderId, elderName: elder.name, filename: auditFilename, action: 'print_blank_form' });
+    window.print();
+  }
 
   return (
-    <div className="space-y-6 px-5 py-5 sm:px-6">
-      <div className="print:hidden rounded-xl border border-emerald-100 bg-emerald-50/70 px-4 py-3 text-sm text-emerald-900">
+    <div className="space-y-6 px-5 py-5 sm:px-6 print:space-y-0 print:p-0">
+      {/* 只在這張表單掛載時生效：A4 滿版、不印網站頁首（其他列印頁仍靠頁首標示據點）。 */}
+      <style>{'@page { size: A4; margin: 0; } @media print { header { display: none; } }'}</style>
+      {blankMode ? (
+        <div className="print:hidden flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          <span>
+            目前是<strong>空白表</strong>，只填了據點名稱。
+          </span>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="inline-flex min-h-12 items-center gap-2 rounded-xl bg-slate-800 px-5 py-3 text-sm font-semibold text-white hover:bg-slate-900"
+            >
+              <Printer className="h-4 w-4" />
+              再次列印
+            </button>
+            <button
+              type="button"
+              onClick={() => setBlankMode(false)}
+              className="inline-flex min-h-12 items-center rounded-xl border border-gray-300 bg-white px-4 py-3 text-sm font-medium text-gray-700 hover:bg-gray-50"
+            >
+              返回填寫版
+            </button>
+          </div>
+        </div>
+      ) : null}
+      <div hidden={blankMode} className="print:hidden rounded-xl border border-emerald-100 bg-emerald-50/70 px-4 py-3 text-sm text-emerald-900">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <Save className="h-4 w-4" />
@@ -147,7 +184,7 @@ export function ServiceApplicationForm({
         </div>
       </div>
 
-      <section className="print:hidden grid gap-3 lg:grid-cols-3">
+      <section hidden={blankMode} className="print:hidden grid gap-3 lg:grid-cols-3">
         <WorkflowCard
           step="1"
           title="確認長者主檔"
@@ -165,49 +202,61 @@ export function ServiceApplicationForm({
         />
       </section>
 
-      <section className="print:hidden rounded-2xl border border-sky-200 bg-sky-50/50 px-4 py-4 sm:px-5">
+      <section hidden={blankMode} className="print:hidden rounded-2xl border border-sky-200 bg-sky-50/50 px-4 py-4 sm:px-5">
         <h2 className="mb-3 text-base font-semibold text-sky-900">{siteName} 服務申請表</h2>
-        <div className="mb-3 rounded-xl border border-sky-200 bg-white px-4 py-3 text-sm text-sky-900">
+        <div className="rounded-xl border border-sky-200 bg-white px-4 py-3 text-sm text-sky-900">
           現場建議流程：<strong>確認資料 → 家屬簽名 → 匯出 PDF</strong>
         </div>
-        <div className="flex flex-wrap gap-2">
-          <Link
-            href={pdfUrl}
-            target="_blank"
-            onClick={() =>
-              logServiceApplicationDownload({
-                siteId,
-                elderId,
-                elderName: elder.name,
-                filename: auditFilename,
-                action: 'open_template_pdf',
-              })
-            }
-            className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-3 py-2 text-xs font-medium text-white hover:bg-sky-700"
-          >
-            <ExternalLink className="h-3.5 w-3.5" />
-            開啟第 1、2 頁 PDF
-          </Link>
-          <a
-            href={pdfUrl}
-            download
-            onClick={() =>
-              logServiceApplicationDownload({
-                siteId,
-                elderId,
-                elderName: elder.name,
-                filename: auditFilename,
-                action: 'download_template_pdf',
-              })
-            }
+        <div className="mt-3 flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={printBlankForm}
             className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-white px-3 py-2 text-xs font-medium text-sky-700 hover:bg-sky-100"
           >
-            下載 PDF
-          </a>
+            <Printer className="h-3.5 w-3.5" />
+            列印空白表
+          </button>
+          {siteId === SERVICE_APPLICATION_TEMPLATE_SITE_ID ? (
+            <>
+              <Link
+                href={pdfUrl}
+                target="_blank"
+                onClick={() =>
+                  logServiceApplicationDownload({
+                    siteId,
+                    elderId,
+                    elderName: elder.name,
+                    filename: auditFilename,
+                    action: 'open_template_pdf',
+                  })
+                }
+                className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-3 py-2 text-xs font-medium text-white hover:bg-sky-700"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                開啟第 1、2 頁 PDF
+              </Link>
+              <a
+                href={pdfUrl}
+                download
+                onClick={() =>
+                  logServiceApplicationDownload({
+                    siteId,
+                    elderId,
+                    elderName: elder.name,
+                    filename: auditFilename,
+                    action: 'download_template_pdf',
+                  })
+                }
+                className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-white px-3 py-2 text-xs font-medium text-sky-700 hover:bg-sky-100"
+              >
+                下載 PDF
+              </a>
+            </>
+          ) : null}
         </div>
       </section>
 
-      <section className="print:hidden rounded-2xl border border-violet-200 bg-violet-50/40 px-4 py-4 sm:px-5">
+      <section hidden={blankMode} className="print:hidden rounded-2xl border border-violet-200 bg-violet-50/40 px-4 py-4 sm:px-5">
         <div className="mb-4">
           <h3 className="text-base font-semibold text-violet-900">第二頁家屬填寫區</h3>
           <p className="mt-1 text-sm text-violet-800">
@@ -303,11 +352,17 @@ export function ServiceApplicationForm({
               value={displayDraft.signatureDataUrl}
               onChange={(value) => updateField('signatureDataUrl', value)}
             />
+            {displayDraft.signatureDataUrl ? (
+              <div className="mt-3 flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
+                <CheckCircle2 className="h-4 w-4" />
+                已完成簽名，可匯出 PDF。
+              </div>
+            ) : null}
           </div>
         </div>
       </section>
 
-      <section className="print:hidden sticky bottom-3 z-20 rounded-2xl border border-slate-200 bg-white/95 px-4 py-4 shadow-lg backdrop-blur">
+      <section hidden={blankMode} className="print:hidden sticky bottom-3 z-20 rounded-2xl border border-slate-200 bg-white/95 px-4 py-4 shadow-lg backdrop-blur">
         <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
           <div>
             <div className="text-sm font-semibold text-gray-900">完成後請直接匯出 PDF</div>
@@ -338,26 +393,31 @@ export function ServiceApplicationForm({
         </div>
       </section>
 
-      <section className="space-y-6">
-        <PdfPagePreview imageUrl={SERVICE_APPLICATION_PAGE_IMAGES[0]} alt="服務申請表第一頁" />
-        <PdfPagePreview
-          imageUrl={SERVICE_APPLICATION_PAGE_IMAGES[1]}
-          alt="服務申請表第二頁"
-          elderName={elder.name}
-          familyName={displayDraft.applicantName}
-          elderIdentityNumber={displayDraft.elderIdentityNumber}
-          familyIdentityNumber={displayDraft.familyIdentityNumber}
-          elderPhone={displayDraft.elderPhone}
-          familyPhone={displayDraft.familyPhone}
-          consentRules={displayDraft.consentRules}
-          consentEmergency={displayDraft.consentEmergency}
-          consentPhoto={displayDraft.consentPhoto}
-          consentSelfName={displayDraft.consentSelfName}
-          consentFamilyName={displayDraft.consentFamilyName}
-          signatureDataUrl={displayDraft.signatureDataUrl}
-          signatureName={displayDraft.signatureName}
-          rocDate={rocDate}
-        />
+      <section className="space-y-6 print:space-y-0">
+        <PdfPagePreview imageUrl={SERVICE_APPLICATION_PAGE_IMAGES[0]} alt="服務申請表第一頁" siteShortName={siteShortName} />
+        {blankMode ? (
+          <PdfPagePreview imageUrl={SERVICE_APPLICATION_PAGE_IMAGES[1]} alt="服務申請表第二頁" siteShortName={siteShortName} />
+        ) : (
+          <PdfPagePreview
+            imageUrl={SERVICE_APPLICATION_PAGE_IMAGES[1]}
+            alt="服務申請表第二頁"
+            siteShortName={siteShortName}
+            elderName={elder.name}
+            familyName={displayDraft.applicantName}
+            elderIdentityNumber={displayDraft.elderIdentityNumber}
+            familyIdentityNumber={displayDraft.familyIdentityNumber}
+            elderPhone={displayDraft.elderPhone}
+            familyPhone={displayDraft.familyPhone}
+            consentRules={displayDraft.consentRules}
+            consentEmergency={displayDraft.consentEmergency}
+            consentPhoto={displayDraft.consentPhoto}
+            consentSelfName={displayDraft.consentSelfName}
+            consentFamilyName={displayDraft.consentFamilyName}
+            signatureDataUrl={displayDraft.signatureDataUrl}
+            signatureName={displayDraft.signatureName}
+            rocDate={rocDate}
+          />
+        )}
       </section>
     </div>
   );
@@ -452,9 +512,11 @@ function PdfPagePreview({
   signatureDataUrl,
   signatureName,
   rocDate,
+  siteShortName,
 }: {
   imageUrl: string;
   alt: string;
+  siteShortName: string;
   elderName?: string;
   familyName?: string;
   elderIdentityNumber?: string;
@@ -473,16 +535,16 @@ function PdfPagePreview({
   const isSecondPage = imageUrl === SERVICE_APPLICATION_PAGE_IMAGES[1];
 
   return (
-    <div className="mx-auto max-w-[900px] overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm print:break-after-page print:rounded-none print:border-0 print:shadow-none">
-      <div className="relative aspect-[1/1.414] w-full bg-white">
+    <div className="mx-auto max-w-[900px] overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm print:w-[min(100%,calc(100vh/1.415))] print:max-w-none print:break-after-page print:rounded-none print:border-0 print:shadow-none print:last:break-after-auto">
+      <div className="@container relative aspect-[1/1.414] w-full bg-white">
         <NextImage src={imageUrl} alt={alt} fill className="object-contain" priority />
+        <SiteNameOverlay name={siteShortName} slots={SERVICE_APPLICATION_SITE_NAME_SLOTS[isSecondPage ? 1 : 0]} />
         {isSecondPage ? (
           <>
             <CheckboxOverlay checked={consentRules} top={SERVICE_APPLICATION_OVERLAY.consentRules.top} left={SERVICE_APPLICATION_OVERLAY.consentRules.left} />
             <CheckboxOverlay checked={consentEmergency} top={SERVICE_APPLICATION_OVERLAY.consentEmergency.top} left={SERVICE_APPLICATION_OVERLAY.consentEmergency.left} />
             <CheckboxOverlay checked={consentPhoto} top={SERVICE_APPLICATION_OVERLAY.consentPhoto.top} left={SERVICE_APPLICATION_OVERLAY.consentPhoto.left} />
             <TextOverlay text={consentSelfName} top={SERVICE_APPLICATION_OVERLAY.consentSelfName.top} left={SERVICE_APPLICATION_OVERLAY.consentSelfName.left} width={SERVICE_APPLICATION_OVERLAY.consentSelfName.width} />
-            <TextOverlay text={consentFamilyName} top={SERVICE_APPLICATION_OVERLAY.consentFamilyName.top} left={SERVICE_APPLICATION_OVERLAY.consentFamilyName.left} width={SERVICE_APPLICATION_OVERLAY.consentFamilyName.width} />
             <TextOverlay text={elderName} top={SERVICE_APPLICATION_OVERLAY.elderName.top} left={SERVICE_APPLICATION_OVERLAY.elderName.left} width={SERVICE_APPLICATION_OVERLAY.elderName.width} />
             <TextOverlay text={familyName} top={SERVICE_APPLICATION_OVERLAY.familyName.top} left={SERVICE_APPLICATION_OVERLAY.familyName.left} width={SERVICE_APPLICATION_OVERLAY.familyName.width} />
             <TextOverlay text={elderIdentityNumber} top={SERVICE_APPLICATION_OVERLAY.elderIdentityNumber.top} left={SERVICE_APPLICATION_OVERLAY.elderIdentityNumber.left} width={SERVICE_APPLICATION_OVERLAY.elderIdentityNumber.width} />
@@ -494,42 +556,42 @@ function PdfPagePreview({
                 <NextImage src={signatureDataUrl} alt="家屬簽名" fill className="object-contain" unoptimized />
               </div>
             ) : null}
-            {signatureName ? (
-              <TextOverlay
-                text={signatureName}
-                top={SERVICE_APPLICATION_OVERLAY.consentFamilyName.top}
-                left={SERVICE_APPLICATION_OVERLAY.consentFamilyName.left}
-                width={SERVICE_APPLICATION_OVERLAY.consentFamilyName.width}
-              />
-            ) : null}
-            {rocDate?.year ? (
-              <TextOverlay
-                text={rocDate.year}
-                top={SERVICE_APPLICATION_OVERLAY.dateYear.top}
-                left={SERVICE_APPLICATION_OVERLAY.dateYear.left}
-                width={SERVICE_APPLICATION_OVERLAY.dateYear.width}
-              />
-            ) : null}
-            {rocDate?.month ? (
-              <TextOverlay
-                text={rocDate.month}
-                top={SERVICE_APPLICATION_OVERLAY.dateMonth.top}
-                left={SERVICE_APPLICATION_OVERLAY.dateMonth.left}
-                width={SERVICE_APPLICATION_OVERLAY.dateMonth.width}
-              />
-            ) : null}
-            {rocDate?.day ? (
-              <TextOverlay
-                text={rocDate.day}
-                top={SERVICE_APPLICATION_OVERLAY.dateDay.top}
-                left={SERVICE_APPLICATION_OVERLAY.dateDay.left}
-                width={SERVICE_APPLICATION_OVERLAY.dateDay.width}
-              />
-            ) : null}
+            <TextOverlay text={signatureName || consentFamilyName} {...SERVICE_APPLICATION_OVERLAY.consentFamilyName} />
+            <TextOverlay text={rocDate?.year} {...SERVICE_APPLICATION_OVERLAY.dateYear} center />
+            <TextOverlay text={rocDate?.month} {...SERVICE_APPLICATION_OVERLAY.dateMonth} center />
+            <TextOverlay text={rocDate?.day} {...SERVICE_APPLICATION_OVERLAY.dateDay} center />
           </>
         ) : null}
       </div>
     </div>
+  );
+}
+
+// 白底用 SVG fill 畫：列印時沒勾「背景圖形」也會印出來，原本的「羅東」才蓋得住。
+// 名稱比欄位寬時（三個字）用 textLength 壓窄，不超出底線。
+function SiteNameOverlay({ name, slots }: { name: string; slots: readonly SiteNameSlot[] }) {
+  const { width, height } = SERVICE_APPLICATION_PAGE_SIZE;
+  return (
+    <svg className="absolute inset-0 h-full w-full" viewBox={`0 0 ${width} ${height}`}>
+      {slots.map((slot) => (
+        <g key={slot.baseline}>
+          {slot.cover ? <rect {...slot.cover} fill="#fff" /> : null}
+          <text
+            x={slot.x + slot.width / 2}
+            y={slot.baseline}
+            textAnchor="middle"
+            textLength={Math.min(name.length * slot.fontSize, slot.width)}
+            lengthAdjust="spacingAndGlyphs"
+            fontSize={slot.fontSize}
+            fontWeight={slot.bold ? 'bold' : undefined}
+            fontFamily="BiauKai, BiauKaiTC, DFKai-SB, 'Kaiti TC', STKaiti, serif"
+            fill="#000"
+          >
+            {name}
+          </text>
+        </g>
+      ))}
+    </svg>
   );
 }
 
@@ -560,125 +622,25 @@ function CheckboxOverlay({ checked, top, left }: { checked?: boolean; top: numbe
   if (!checked) return null;
   return (
     <div
-      className="absolute text-[clamp(18px,2.4vw,34px)] font-bold text-black"
-      style={overlayStyle({ top, left })}
+      className="absolute text-[3cqw] font-bold leading-none text-black"
+      style={{ ...overlayStyle({ top, left }), transform: 'translate(-50%, -50%)' }}
     >
       ✓
     </div>
   );
 }
 
-function TextOverlay({ text, top, left, width }: { text?: string; top: number; left: number; width: number }) {
+function TextOverlay({ text, top, left, width, center }: { text?: string; top: number; left: number; width: number; center?: boolean }) {
   if (!text) return null;
   return (
     <div
-      className="absolute truncate text-[clamp(9px,1.35vw,18px)] font-medium leading-none text-black"
+      className={`absolute truncate text-[1.9cqw] font-medium leading-none text-black ${center ? 'text-center' : ''}`}
       style={{
         ...overlayStyle({ top, left, width }),
-        transform: 'translateY(-0.55em)',
+        transform: 'translateY(-100%)',
       }}
     >
       {text}
-    </div>
-  );
-}
-
-function SignaturePad({
-  value,
-  onChange,
-}: {
-  value: string;
-  onChange: (value: string) => void;
-}) {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const drawingRef = useRef(false);
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    const ratio = window.devicePixelRatio || 1;
-    const rect = canvas.getBoundingClientRect();
-    canvas.width = rect.width * ratio;
-    canvas.height = rect.height * ratio;
-    ctx.scale(ratio, ratio);
-    ctx.lineWidth = 3;
-    ctx.lineCap = 'round';
-    ctx.strokeStyle = '#111827';
-
-    if (!value) ctx.clearRect(0, 0, rect.width, rect.height);
-  }, [value]);
-
-  function getPoint(event: ReactPointerEvent<HTMLCanvasElement>) {
-    const canvas = canvasRef.current;
-    if (!canvas) return { x: 0, y: 0 };
-    const rect = canvas.getBoundingClientRect();
-    return {
-      x: event.clientX - rect.left,
-      y: event.clientY - rect.top,
-    };
-  }
-
-  function startDrawing(event: ReactPointerEvent<HTMLCanvasElement>) {
-    const canvas = canvasRef.current;
-    const ctx = canvas?.getContext('2d');
-    if (!canvas || !ctx) return;
-    drawingRef.current = true;
-    canvas.setPointerCapture(event.pointerId);
-    const point = getPoint(event);
-    ctx.beginPath();
-    ctx.moveTo(point.x, point.y);
-  }
-
-  function draw(event: ReactPointerEvent<HTMLCanvasElement>) {
-    if (!drawingRef.current) return;
-    const ctx = canvasRef.current?.getContext('2d');
-    if (!ctx) return;
-    const point = getPoint(event);
-    ctx.lineTo(point.x, point.y);
-    ctx.stroke();
-  }
-
-  function stopDrawing(event: ReactPointerEvent<HTMLCanvasElement>) {
-    const canvas = canvasRef.current;
-    if (!canvas || !drawingRef.current) return;
-    drawingRef.current = false;
-    canvas.releasePointerCapture(event.pointerId);
-    onChange(canvas.toDataURL('image/png'));
-  }
-
-  return (
-    <div className="space-y-3">
-      <div className="rounded-2xl border border-dashed border-violet-300 bg-violet-50 p-2">
-        <canvas
-          ref={canvasRef}
-          onPointerDown={startDrawing}
-          onPointerMove={draw}
-          onPointerUp={stopDrawing}
-          onPointerLeave={(event) => {
-            if (drawingRef.current) stopDrawing(event);
-          }}
-          className="h-56 w-full touch-none rounded-xl bg-white shadow-inner"
-        />
-      </div>
-      <div className="print:hidden">
-        <button
-          type="button"
-          onClick={() => onChange('')}
-          className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-white px-3 py-2 text-xs font-medium text-red-700 hover:bg-red-50"
-        >
-          <Trash2 className="h-3.5 w-3.5" />
-          清除簽名
-        </button>
-      </div>
-      {value ? (
-        <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
-          <CheckCircle2 className="h-4 w-4" />
-          已完成簽名，可匯出 PDF。
-        </div>
-      ) : null}
     </div>
   );
 }

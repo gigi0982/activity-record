@@ -12,13 +12,26 @@ export const MONTHLY_LOCK_SCOPES = [
 
 export type MonthlyLockScope = (typeof MONTHLY_LOCK_SCOPES)[number];
 
+/** 鎖定當下每位長者的 BD03 計費依據，之後額度或身分別變動不會改到已結帳月份。 */
+export type MonthlyBillingBasis = Record<string, { quota: number | null; welfareStatus: string | null }>;
+
 export type MonthlyLockMeta = {
   siteId: string;
   month: string;
   scopes: MonthlyLockScope[];
   lockedBy: string;
   note: string;
+  billingBasis?: MonthlyBillingBasis;
 };
+
+const BILLING_BASIS_PREFIX = '計費依據：';
+
+export function stripMonthlyBillingBasis(description: string) {
+  return description
+    .split('\n')
+    .filter((line) => !line.startsWith(BILLING_BASIS_PREFIX))
+    .join('\n');
+}
 
 const SCOPE_LABELS: Record<MonthlyLockScope, string> = {
   activities: '活動紀錄',
@@ -72,7 +85,9 @@ export function buildMonthlyLockDescription(meta: MonthlyLockMeta) {
     `鎖定月份：${validateMonthKey(meta.month)}`,
     `鎖定範圍：${meta.scopes.join(',')}`,
     `鎖定人：${meta.lockedBy}`,
-    `備註：${meta.note || '無'}`,
+    // 備註是使用者輸入，壓成單行以免被當成其他欄位解析。
+    `備註：${meta.note.replace(/\s+/g, ' ').trim() || '無'}`,
+    ...(meta.billingBasis ? [`${BILLING_BASIS_PREFIX}${JSON.stringify(meta.billingBasis)}`] : []),
   ].join('\n');
 }
 
@@ -83,12 +98,16 @@ export function parseMonthlyLockDescription(description: string | null | undefin
   const scopesLine = description.match(/鎖定範圍：([^\n]+)/)?.[1] ?? '';
   const lockedBy = description.match(/鎖定人：([^\n]+)/)?.[1]?.trim() ?? '';
   const note = description.match(/備註：([^\n]+)/)?.[1]?.trim() ?? '';
+  const basisLine = description.split('\n').find((line) => line.startsWith(BILLING_BASIS_PREFIX));
   return {
     siteId: marker[1],
     month: marker[2],
     scopes: normalizeMonthlyLockScopes(scopesLine.split(',').map((scope) => scope.trim())),
     lockedBy,
     note: note === '無' ? '' : note,
+    ...(basisLine
+      ? { billingBasis: JSON.parse(basisLine.slice(BILLING_BASIS_PREFIX.length)) as MonthlyBillingBasis }
+      : {}),
   };
 }
 

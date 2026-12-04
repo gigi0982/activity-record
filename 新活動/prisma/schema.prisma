@@ -149,6 +149,7 @@ model Elder {
   closureDate           DateTime?            @map("closure_date") @db.Date
   closureReason         String?              @map("closure_reason")
   closureNotes          String?              @map("closure_notes")
+  serviceHistory        Json?                @map("service_history")
   diagnosisDate         DateTime?            @map("diagnosis_date") @db.Date
   bankPaymentCode       String?              @map("bank_payment_code")
   paymentAddress        String?              @map("payment_address")

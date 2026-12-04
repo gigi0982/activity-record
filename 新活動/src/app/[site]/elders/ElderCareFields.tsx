@@ -5,15 +5,18 @@ import { createClientRecordId } from '@/lib/client-id';
 import { Plus, Sparkles, Trash2 } from 'lucide-react';
 import {
   CARE_VISIT_NOTE_EXAMPLES,
+  recordContent,
   type CareVisitRecord,
   type SatisfactionSurveyRecord,
   type CaregiverBurdenScaleRecord,
 } from '@/lib/elder-care';
-import { useLocalDraftState } from './assessment-draft';
+import { useRecordDraftState } from './assessment-draft';
+import { DraftNotice } from './DraftNotice';
 
 type CareVisitEntry = {
   id: string;
   recordId: string;
+  base: string;
   visitedAt: string;
   note: string;
   deleted: boolean;
@@ -23,6 +26,7 @@ type CareVisitEntry = {
 type SatisfactionEntry = {
   id: string;
   recordId: string;
+  base: string;
   surveyedAt: string;
   score: string;
   note: string;
@@ -33,6 +37,7 @@ type SatisfactionEntry = {
 type CaregiverBurdenEntry = {
   id: string;
   recordId: string;
+  base: string;
   assessedAt: string;
   score: string;
   note: string;
@@ -49,6 +54,7 @@ function createCareVisitEntry(entry?: Partial<CareVisitEntry>): CareVisitEntry {
   return {
     id,
     recordId: entry?.recordId || id,
+    base: entry?.base || '',
     visitedAt: entry?.visitedAt || '',
     note: entry?.note || '',
     deleted: entry?.deleted || false,
@@ -61,6 +67,7 @@ function createSatisfactionEntry(entry?: Partial<SatisfactionEntry>): Satisfacti
   return {
     id,
     recordId: entry?.recordId || id,
+    base: entry?.base || '',
     surveyedAt: entry?.surveyedAt || '',
     score: entry?.score || '',
     note: entry?.note || '',
@@ -76,6 +83,7 @@ function createCaregiverBurdenEntry(
   return {
     id,
     recordId: entry?.recordId || id,
+    base: entry?.base || '',
     assessedAt: entry?.assessedAt || '',
     score: entry?.score || '',
     note: entry?.note || '',
@@ -112,6 +120,7 @@ export function ElderCareFields({
             createSatisfactionEntry({
               id: createStableEntryId('satisfaction', index),
               recordId: entry.id,
+              base: recordContent(entry.surveyedAt, entry.score, entry.note, Boolean(entry.deletedAt)),
               surveyedAt: entry.surveyedAt,
               score: String(entry.score),
               note: entry.note,
@@ -119,7 +128,7 @@ export function ElderCareFields({
               deleteReason: entry.deleteReason || '',
             })
           )
-        : [createSatisfactionEntry({ id: createStableEntryId('satisfaction', 0) })],
+        : [{ ...createSatisfactionEntry({ id: createStableEntryId('satisfaction', 0) }), recordId: '' }],
     [initialSatisfactionSurveys]
   );
   const initialCaregiverBurdenState = useMemo(
@@ -129,6 +138,7 @@ export function ElderCareFields({
             createCaregiverBurdenEntry({
               id: createStableEntryId('caregiver-burden', index),
               recordId: entry.id,
+              base: recordContent(entry.assessedAt, entry.score, entry.note, Boolean(entry.deletedAt)),
               assessedAt: entry.assessedAt,
               score: String(entry.score),
               note: entry.note,
@@ -136,14 +146,14 @@ export function ElderCareFields({
               deleteReason: entry.deleteReason || '',
             })
           )
-        : [createCaregiverBurdenEntry({ id: createStableEntryId('caregiver-burden', 0) })],
+        : [{ ...createCaregiverBurdenEntry({ id: createStableEntryId('caregiver-burden', 0) }), recordId: '' }],
     [initialCaregiverBurdenScales]
   );
-  const { state: satisfactionEntries, setState: setSatisfactionEntries } = useLocalDraftState(
+  const { state: satisfactionEntries, notice: satisfactionNotice, setState: setSatisfactionEntries } = useRecordDraftState(
     draftStorageKeyPrefix ? `${draftStorageKeyPrefix}:satisfaction` : null,
     initialSatisfactionState
   );
-  const { state: caregiverBurdenEntries, setState: setCaregiverBurdenEntries } = useLocalDraftState(
+  const { state: caregiverBurdenEntries, notice: caregiverBurdenNotice, setState: setCaregiverBurdenEntries } = useRecordDraftState(
     draftStorageKeyPrefix ? `${draftStorageKeyPrefix}:caregiver-burden` : null,
     initialCaregiverBurdenState
   );
@@ -186,6 +196,7 @@ export function ElderCareFields({
               新增一筆
             </button>
           </div>
+          <DraftNotice {...satisfactionNotice} />
           <div className="space-y-3">
             {satisfactionEntries.map((entry, index) => (
               <SimpleScoreCard
@@ -193,6 +204,8 @@ export function ElderCareFields({
                 index={index}
                 recordIdName="satisfactionId"
                 recordIdValue={entry.recordId}
+                baseName="satisfactionBase"
+                baseValue={entry.base}
                 deletedName="satisfactionDeleted"
                 deleted={entry.deleted}
                 deleteReasonName="satisfactionDeleteReason"
@@ -268,6 +281,7 @@ export function ElderCareFields({
               新增一筆
             </button>
           </div>
+          <DraftNotice {...caregiverBurdenNotice} />
           <div className="space-y-3">
             {caregiverBurdenEntries.map((entry, index) => (
               <SimpleScoreCard
@@ -275,6 +289,8 @@ export function ElderCareFields({
                 index={index}
                 recordIdName="caregiverBurdenId"
                 recordIdValue={entry.recordId}
+                baseName="caregiverBurdenBase"
+                baseValue={entry.base}
                 deletedName="caregiverBurdenDeleted"
                 deleted={entry.deleted}
                 deleteReasonName="caregiverBurdenDeleteReason"
@@ -348,16 +364,17 @@ export function CareVisitFields({
             createCareVisitEntry({
               id: createStableEntryId('care-visit', index),
               recordId: entry.id,
+              base: recordContent(entry.visitedAt, '', entry.note, Boolean(entry.deletedAt)),
               visitedAt: entry.visitedAt,
               note: entry.note,
               deleted: Boolean(entry.deletedAt),
               deleteReason: entry.deleteReason || '',
             })
           )
-        : [createCareVisitEntry({ id: createStableEntryId('care-visit', 0) })],
+        : [{ ...createCareVisitEntry({ id: createStableEntryId('care-visit', 0) }), recordId: '' }],
     [initialCareVisitRecords]
   );
-  const { state: careVisitEntries, setState: setCareVisitEntries } = useLocalDraftState(
+  const { state: careVisitEntries, notice: careVisitNotice, setState: setCareVisitEntries } = useRecordDraftState(
     draftStorageKeyPrefix ? `${draftStorageKeyPrefix}:care-visit` : null,
     initialCareVisitState
   );
@@ -417,6 +434,7 @@ export function CareVisitFields({
         </button>
       </div>
 
+      <DraftNotice {...careVisitNotice} />
       <div className="space-y-3">
         {careVisitEntries.map((entry, index) => (
           <CareVisitCard
@@ -475,6 +493,7 @@ const CareVisitCard = memo(function CareVisitCard({
       className={`rounded-lg border p-3 ${entry.deleted ? 'border-red-200 bg-red-50/70' : 'border-cyan-100 bg-white'}`}
     >
       <input type="hidden" name="careVisitId" value={entry.recordId} />
+      <input type="hidden" name="careVisitBase" value={entry.base} />
       <input type="hidden" name="careVisitDeleted" value={entry.deleted ? '1' : ''} />
       {entry.deleted ? (
         <>
@@ -575,6 +594,8 @@ function SimpleScoreCard({
   index,
   recordIdName,
   recordIdValue,
+  baseName,
+  baseValue,
   deletedName,
   deleted,
   deleteReasonName,
@@ -601,6 +622,8 @@ function SimpleScoreCard({
   index: number;
   recordIdName: string;
   recordIdValue: string;
+  baseName: string;
+  baseValue: string;
   deletedName: string;
   deleted: boolean;
   deleteReasonName: string;
@@ -633,6 +656,7 @@ function SimpleScoreCard({
   return (
     <div className={`rounded-lg border p-3 ${toneClass}`}>
       <input type="hidden" name={recordIdName} value={recordIdValue} />
+      <input type="hidden" name={baseName} value={baseValue} />
       <input type="hidden" name={deletedName} value={deleted ? '1' : ''} />
       {deleted ? (
         <>

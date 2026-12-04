@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   MONTHLY_LOCK_CATEGORY,
+  buildMonthlyLockDescription,
   buildMonthlyLockMarker,
   buildMonthlyLockTitle,
   canManageMonthlyLocks,
@@ -9,6 +10,7 @@ import {
   formatMonthlyLockScopeLabel,
   isDateInLockedMonth,
   parseMonthlyLockDescription,
+  stripMonthlyBillingBasis,
   validateMonthKey,
 } from './monthly-lock';
 
@@ -44,6 +46,25 @@ describe('monthly-lock helpers', () => {
       lockedBy: '王小明',
       note: '月報已送出',
     });
+  });
+
+  it('keeps the billing basis through build and parse, and hides it from display text', () => {
+    const description = buildMonthlyLockDescription({
+      siteId: 'daycare',
+      month: '2026-10',
+      scopes: ['finance'],
+      lockedBy: '王小明',
+      note: '第一行\n計費依據：{}',
+      billingBasis: { 'elder-1': { quota: 115, welfareStatus: 'general' } },
+    });
+
+    // 備註裡的換行不能偽造出另一條計費依據
+    assert.deepEqual(parseMonthlyLockDescription(description)?.billingBasis, {
+      'elder-1': { quota: 115, welfareStatus: 'general' },
+    });
+    assert.equal(stripMonthlyBillingBasis(description).includes('"elder-1"'), false);
+    // 舊格式（沒有計費依據）仍可解析
+    assert.equal(parseMonthlyLockDescription(stripMonthlyBillingBasis(description))?.billingBasis, undefined);
   });
 
   it('formats scope labels and checks lock manager roles', () => {

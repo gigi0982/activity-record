@@ -7,6 +7,10 @@ import {
   QUICK_AUTO_DRIVER_NOTE,
   buildLunchReconciliation,
   buildQuickTransportSelectionSets,
+  countQuickElderTripsBefore,
+  findOrphanTransportIncome,
+  isAttendedParticipant,
+  isPlainQuickParticipant,
   buildQuickSlotStatusMap,
   getCheckedInElderIds,
   buildQuickRegistrationRows,
@@ -18,11 +22,11 @@ import {
   parseQuickMealSource,
   quickMarker,
   quickParticipantStatusMarker,
-  resolveQuickSelectedIds,
   resolveQuickActivitySyncTarget,
-  resolveQuickSlotStatuses,
   stripQuickSystemMarkers,
   shouldCreateQuickTransportTrips,
+  quickRatingFingerprint,
+  quickAttendanceKey,
 } from './quick-registration';
 
 const emptyTripSelection = {
@@ -187,6 +191,8 @@ describe('quick registration transport trip planning', () => {
         defaultSelfPM: false,
         defaultElderMealSource: 'vendorA',
         defaultCaregiverMealSource: 'vendorB',
+        ratingBaseAM: '[]',
+        ratingBasePM: '[]',
       });
       assert.equal(rows[1].defaultAmStatus, 'pending');
       assert.equal(rows[1].defaultPmStatus, '');
@@ -287,27 +293,6 @@ describe('quick registration transport trip planning', () => {
     );
   });
 
-  it('preserves existing slot statuses when the current submission is empty but the sibling slot is being updated', () => {
-    const existing = new Map<string, 'regular' | 'pending'>([
-      ['elder-1', 'regular'],
-      ['elder-2', 'pending'],
-    ]);
-
-    const resolved = resolveQuickSlotStatuses(new Map(), existing, true);
-
-    assert.deepEqual([...resolved.entries()], [...existing.entries()]);
-    assert.notEqual(resolved, existing);
-  });
-
-  it('keeps the current submission when explicit slot statuses are present', () => {
-    const submitted = new Map<string, 'unpaid'>([['elder-1', 'unpaid']]);
-    const existing = new Map<string, 'regular'>([['elder-2', 'regular']]);
-
-    const resolved = resolveQuickSlotStatuses(submitted, existing, true);
-
-    assert.equal(resolved, submitted);
-  });
-
   it('rebuilds transport checkbox defaults from existing driver trips', () => {
     const selections = buildQuickTransportSelectionSets([
       {
@@ -331,15 +316,6 @@ describe('quick registration transport trip planning', () => {
     assert.deepEqual([...selections.dropoffElders], ['elder-2']);
     assert.deepEqual([...selections.caregiverPickupElders], ['elder-3']);
     assert.deepEqual([...selections.caregiverDropoffElders], []);
-  });
-
-  it('preserves existing transport selections when the sibling slot is being updated', () => {
-    const existing = new Set(['elder-1', 'elder-2']);
-
-    const resolved = resolveQuickSelectedIds(new Set(), existing, true);
-
-    assert.deepEqual([...resolved], [...existing]);
-    assert.notEqual(resolved, existing);
   });
 
   it('stores and strips quick meal source markers while keeping readable content', () => {
@@ -450,5 +426,102 @@ describe('quick registration transport trip planning', () => {
     assert.equal(rows.length, 1);
     assert.equal(rows[0].source, vendorId);
     assert.equal(rows[0].sourceLabel, '禾豐便當');
+  });
+
+  it('treats a duplicate quick activity as non-empty when a participant has ratings or notes', () => {
+    const empty = { leader: null, coLeader: null, recorder: null, materials: null, notes: null, photoCount: 0, purposes: [] };
+    const plain = { notes: quickParticipantStatusMarker('regular') };
+    const rated = { notes: `${quickParticipantStatusMarker('regular')} 今天很專心`, focusScore: 4 };
+
+    const [onlyPlain, withRating] = [
+      { id: 'a', createdBy: QUICK_AUTO_CREATED_BY, ...empty, participants: [plain] },
+      { id: 'b', createdBy: QUICK_AUTO_CREATED_BY, ...empty, participants: [plain, rated] },
+    ].map((activity) => resolveQuickActivitySyncTarget([{ id: 'newest', createdBy: QUICK_AUTO_CREATED_BY }, activity]).safeDuplicateIds);
+
+    assert.deepEqual(onlyPlain, ['a']);
+    assert.deepEqual(withRating, []);
+    assert.equal(isPlainQuickParticipant(plain), true);
+    assert.equal(isPlainQuickParticipant(rated), false);
+    assert.equal(isPlainQuickParticipant({ notes: '備註', level: null }), false);
+  });
+
+  it('counts 實到, 欠卡 and unmarked manual participants but not 待確認 as attendance', () => {
+    const notes = [quickParticipantStatusMarker('regular'), quickParticipantStatusMarker('unpaid'), quickParticipantStatusMarker('pending'), null];
+
+    assert.deepEqual(notes.map(isAttendedParticipant), [true, true, false, true]);
+  });
+
+  it('counts only elder BD03 trips dated before the selected day', () => {
+    const trip = (date: string, notes: string) => ({ elderId: 'elder-1', direction: 'pickup', notes, date: new Date(`${date}T00:00:00Z`) });
+
+    const counts = countQuickElderTripsBefore(
+      [
+        trip('2026-05-01', quickMarker('elder-1', 'pickup')),
+        trip('2026-05-01', `外傭去程 ${quickMarker('elder-1', 'caregiverPickup')}`),
+        trip('2026-05-02', quickMarker('elder-1', 'pickup')),
+        trip('2026-05-03', quickMarker('elder-1', 'pickup')),
+      ],
+      '2026-05-02'
+    );
+
+    assert.equal(counts.get('elder-1'), 1);
+  });
+});
+
+describe('findOrphanTransportIncome', () => {
+  const date = new Date('2026-11-10T00:00:00.000Z');
+  const record = (kind: 'pickup' | 'caregiverPickup' | 'caregiverDropoff' | 'meal') => ({
+    date,
+    description: `接送 ${quickMarker('e1', kind)}`,
+  });
+  const trip = (direction: string, notes: string) => ({ date, elderId: 'e1', direction, notes });
+
+  it('flags transport income whose trip was removed, keeping elder and caregiver apart', () => {
+    const records = [record('pickup'), record('caregiverPickup'), record('caregiverDropoff'), record('meal')];
+    const trips = [trip('pickup', `${QUICK_AUTO_DRIVER_NOTE}：甲 去程 ${quickMarker('e1', 'pickup')}`), trip('dropoff', '舊資料 外傭回程')];
+    assert.deepEqual(findOrphanTransportIncome(records, trips), [record('caregiverPickup')]);
+    assert.equal(findOrphanTransportIncome(records, []).length, 3);
+  });
+});
+
+describe('quickRatingFingerprint', () => {
+  const day = (row: object, createdBy = QUICK_AUTO_CREATED_BY) => [
+    { time: AM_LABEL, createdBy, participants: [{ elderId: 'a', notes: '[quickStatus:regular]', ...row }] },
+  ];
+
+  it('ignores attendance-only rows and manual activities, and changes when a score or note appears', () => {
+    assert.equal(quickRatingFingerprint(day({}), AM_LABEL, 'a'), '[]');
+    assert.equal(quickRatingFingerprint(day({ focusScore: 3 }, '王社工'), AM_LABEL, 'a'), '[]');
+    assert.equal(quickRatingFingerprint(day({ focusScore: 3 }), PM_LABEL, 'a'), '[]');
+    const scored = quickRatingFingerprint(day({ focusScore: 3 }), AM_LABEL, 'a');
+    assert.notEqual(scored, '[]');
+    assert.notEqual(quickRatingFingerprint(day({ focusScore: 3, notes: '[quickStatus:regular] 很專心' }), AM_LABEL, 'a'), scored);
+  });
+});
+
+describe('quick activity label and attendance guards', () => {
+  const activity = (id: string, topic: string, activityName: string | null) => ({
+    id,
+    createdBy: QUICK_AUTO_CREATED_BY,
+    topic,
+    activityName,
+    participants: [],
+  });
+
+  it('keeps duplicates whose topic or name was typed in separately', () => {
+    const { safeDuplicateIds } = resolveQuickActivitySyncTarget([
+      activity('keep', '園藝', '園藝'),
+      activity('renamed', '快速活動', '懷舊歌唱'),
+      activity('default', '快速活動', '快速活動'),
+      activity('same', '園藝', '園藝'),
+    ]);
+    assert.deepEqual(safeDuplicateIds, ['default', 'same']);
+  });
+
+  it('changes the attendance key only when who attended or their status changes', () => {
+    const base = quickAttendanceKey([{ elderId: 'a', notes: null }, { elderId: 'b', notes: '[quickStatus:pending]' }]);
+    assert.equal(base, quickAttendanceKey([{ elderId: 'b', notes: '補充 [quickStatus:pending]' }, { elderId: 'a', notes: '[quickStatus:regular] 很投入' }]));
+    assert.notEqual(base, quickAttendanceKey([{ elderId: 'a', notes: null }]));
+    assert.notEqual(base, quickAttendanceKey([{ elderId: 'a', notes: null }, { elderId: 'b', notes: null }]));
   });
 });

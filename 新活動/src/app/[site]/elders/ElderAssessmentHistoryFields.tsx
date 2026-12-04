@@ -11,12 +11,15 @@ import {
   type SiteAssessmentRecord,
   formatSiteAssessmentText,
 } from '@/lib/elder-assessment';
+import { recordContent } from '@/lib/elder-care';
 import { SITE_ASSESSMENT_OPTIONS } from '@/lib/elder-support';
-import { useLocalDraftState } from './assessment-draft';
+import { useRecordDraftState } from './assessment-draft';
+import { DraftNotice } from './DraftNotice';
 
 type SelectHistoryEntry = {
   id: string;
   recordId: string;
+  base: string;
   assessedAt: string;
   value: string;
   note: string;
@@ -27,6 +30,7 @@ type SelectHistoryEntry = {
 type NumericHistoryEntry = {
   id: string;
   recordId: string;
+  base: string;
   assessedAt: string;
   score: string;
   note: string;
@@ -43,6 +47,7 @@ function createSelectHistoryEntry(entry?: Partial<SelectHistoryEntry>): SelectHi
   return {
     id,
     recordId: entry?.recordId || id,
+    base: entry?.base || '',
     assessedAt: entry?.assessedAt || '',
     value: entry?.value || '',
     note: entry?.note || '',
@@ -56,6 +61,7 @@ function createNumericHistoryEntry(entry?: Partial<NumericHistoryEntry>): Numeri
   return {
     id,
     recordId: entry?.recordId || id,
+    base: entry?.base || '',
     assessedAt: entry?.assessedAt || '',
     score: entry?.score || '',
     note: entry?.note || '',
@@ -102,6 +108,7 @@ export function ElderAssessmentHistoryFields({
             createSelectHistoryEntry({
               id: createStableEntryId('cdr', index),
               recordId: entry.id,
+              base: recordContent(entry.assessedAt, entry.level, entry.note, Boolean(entry.deletedAt)),
               assessedAt: entry.assessedAt,
               value: entry.level,
               note: entry.note,
@@ -109,7 +116,7 @@ export function ElderAssessmentHistoryFields({
               deleteReason: entry.deleteReason || '',
             })
           )
-        : [createSelectHistoryEntry({ id: createStableEntryId('cdr', 0) })],
+        : [{ ...createSelectHistoryEntry({ id: createStableEntryId('cdr', 0) }), recordId: '' }],
     [initialCdrAssessments]
   );
   const initialSiteState = useMemo(
@@ -119,6 +126,7 @@ export function ElderAssessmentHistoryFields({
             createSelectHistoryEntry({
               id: createStableEntryId('site', index),
               recordId: entry.id,
+              base: recordContent(entry.assessedAt, entry.grade, entry.note, Boolean(entry.deletedAt)),
               assessedAt: entry.assessedAt,
               value: entry.grade,
               note: entry.note,
@@ -126,7 +134,7 @@ export function ElderAssessmentHistoryFields({
               deleteReason: entry.deleteReason || '',
             })
           )
-        : [createSelectHistoryEntry({ id: createStableEntryId('site', 0) })],
+        : [{ ...createSelectHistoryEntry({ id: createStableEntryId('site', 0) }), recordId: '' }],
     [initialSiteAssessments]
   );
   const initialAdlState = useMemo(
@@ -136,6 +144,7 @@ export function ElderAssessmentHistoryFields({
             createNumericHistoryEntry({
               id: createStableEntryId('adl', index),
               recordId: entry.id,
+              base: recordContent(entry.assessedAt, entry.score, entry.note, Boolean(entry.deletedAt)),
               assessedAt: entry.assessedAt,
               score: String(entry.score),
               note: entry.note,
@@ -143,7 +152,7 @@ export function ElderAssessmentHistoryFields({
               deleteReason: entry.deleteReason || '',
             })
           )
-        : [createNumericHistoryEntry({ id: createStableEntryId('adl', 0) })],
+        : [{ ...createNumericHistoryEntry({ id: createStableEntryId('adl', 0) }), recordId: '' }],
     [initialAdlAssessments]
   );
   const initialIadlState = useMemo(
@@ -153,6 +162,7 @@ export function ElderAssessmentHistoryFields({
             createNumericHistoryEntry({
               id: createStableEntryId('iadl', index),
               recordId: entry.id,
+              base: recordContent(entry.assessedAt, entry.score, entry.note, Boolean(entry.deletedAt)),
               assessedAt: entry.assessedAt,
               score: String(entry.score),
               note: entry.note,
@@ -160,22 +170,22 @@ export function ElderAssessmentHistoryFields({
               deleteReason: entry.deleteReason || '',
             })
           )
-        : [createNumericHistoryEntry({ id: createStableEntryId('iadl', 0) })],
+        : [{ ...createNumericHistoryEntry({ id: createStableEntryId('iadl', 0) }), recordId: '' }],
     [initialIadlAssessments]
   );
-  const { state: cdrEntries, setState: setCdrEntries } = useLocalDraftState(
+  const { state: cdrEntries, notice: cdrNotice, setState: setCdrEntries } = useRecordDraftState(
     draftStorageKeyPrefix ? `${draftStorageKeyPrefix}:cdr` : null,
     initialCdrState
   );
-  const { state: siteEntries, setState: setSiteEntries } = useLocalDraftState(
+  const { state: siteEntries, notice: siteNotice, setState: setSiteEntries } = useRecordDraftState(
     draftStorageKeyPrefix ? `${draftStorageKeyPrefix}:site` : null,
     initialSiteState
   );
-  const { state: adlEntries, setState: setAdlEntries } = useLocalDraftState(
+  const { state: adlEntries, notice: adlNotice, setState: setAdlEntries } = useRecordDraftState(
     draftStorageKeyPrefix ? `${draftStorageKeyPrefix}:adl` : null,
     initialAdlState
   );
-  const { state: iadlEntries, setState: setIadlEntries } = useLocalDraftState(
+  const { state: iadlEntries, notice: iadlNotice, setState: setIadlEntries } = useRecordDraftState(
     draftStorageKeyPrefix ? `${draftStorageKeyPrefix}:iadl` : null,
     initialIadlState
   );
@@ -202,6 +212,7 @@ export function ElderAssessmentHistoryFields({
             目前舊資料 CDR 為 <strong>{legacyCdrLevel}</strong>，尚未補評估日期；新增歷程後會改用最新一筆。
           </div>
         ) : null}
+        <DraftNotice {...cdrNotice} />
         <div className="space-y-3">
           {cdrEntries.map((entry, index) => (
             <SelectHistoryCard
@@ -211,6 +222,8 @@ export function ElderAssessmentHistoryFields({
               tone="sky"
               recordIdName="cdrAssessmentId"
               recordIdValue={entry.recordId}
+              baseName="cdrAssessmentBase"
+              baseValue={entry.base}
               deletedName="cdrAssessmentDeleted"
               deleted={entry.deleted}
               deleteReasonName="cdrAssessmentDeleteReason"
@@ -275,6 +288,7 @@ export function ElderAssessmentHistoryFields({
             目前舊資料據點評估為 <strong>{formatSiteAssessmentText(legacySiteAssessment)}</strong>，尚未補評估日期；新增歷程後會改用最新一筆。
           </div>
         ) : null}
+        <DraftNotice {...siteNotice} />
         <div className="space-y-3">
           {siteEntries.map((entry, index) => (
             <SelectHistoryCard
@@ -284,6 +298,8 @@ export function ElderAssessmentHistoryFields({
               tone="violet"
               recordIdName="siteAssessmentId"
               recordIdValue={entry.recordId}
+              baseName="siteAssessmentBase"
+              baseValue={entry.base}
               deletedName="siteAssessmentDeleted"
               deleted={entry.deleted}
               deleteReasonName="siteAssessmentDeleteReason"
@@ -347,6 +363,7 @@ export function ElderAssessmentHistoryFields({
               新增一筆
             </button>
           </div>
+          <DraftNotice {...adlNotice} />
           <div className="space-y-3">
             {adlEntries.map((entry, index) => (
               <NumericHistoryCard
@@ -356,6 +373,8 @@ export function ElderAssessmentHistoryFields({
                 tone="emerald"
                 recordIdName="adlAssessmentId"
                 recordIdValue={entry.recordId}
+                baseName="adlAssessmentBase"
+                baseValue={entry.base}
                 deletedName="adlAssessmentDeleted"
                 deleted={entry.deleted}
                 deleteReasonName="adlAssessmentDeleteReason"
@@ -414,6 +433,7 @@ export function ElderAssessmentHistoryFields({
               新增一筆
             </button>
           </div>
+          <DraftNotice {...iadlNotice} />
           <div className="space-y-3">
             {iadlEntries.map((entry, index) => (
               <NumericHistoryCard
@@ -423,6 +443,8 @@ export function ElderAssessmentHistoryFields({
                 tone="amber"
                 recordIdName="iadlAssessmentId"
                 recordIdValue={entry.recordId}
+                baseName="iadlAssessmentBase"
+                baseValue={entry.base}
                 deletedName="iadlAssessmentDeleted"
                 deleted={entry.deleted}
                 deleteReasonName="iadlAssessmentDeleteReason"
@@ -476,6 +498,8 @@ function SelectHistoryCard({
   tone,
   recordIdName,
   recordIdValue,
+  baseName,
+  baseValue,
   deletedName,
   deleted,
   deleteReasonName,
@@ -501,6 +525,8 @@ function SelectHistoryCard({
   tone: 'sky' | 'violet';
   recordIdName: string;
   recordIdValue: string;
+  baseName: string;
+  baseValue: string;
   deletedName: string;
   deleted: boolean;
   deleteReasonName: string;
@@ -530,6 +556,7 @@ function SelectHistoryCard({
   return (
     <div className={`rounded-2xl border p-4 ${toneClass}`}>
       <input type="hidden" name={recordIdName} value={recordIdValue} />
+      <input type="hidden" name={baseName} value={baseValue} />
       <input type="hidden" name={deletedName} value={deleted ? '1' : ''} />
       {deleted ? (
         <>
@@ -581,6 +608,10 @@ function SelectHistoryCard({
               className="min-h-11 w-full rounded-xl border border-gray-300 px-3 py-2 text-base"
             >
               <option value="">請選擇</option>
+              {/* 舊資料的等級不在選單內時也要列出來，否則畫面會變成「請選擇」。 */}
+              {selectValue && !options.some((option) => option.value === selectValue) ? (
+                <option value={selectValue}>{selectValue}（舊資料）</option>
+              ) : null}
               {options.map((option) => (
                 <option key={option.value} value={option.value}>
                   {option.label}
@@ -628,6 +659,8 @@ function NumericHistoryCard({
   tone,
   recordIdName,
   recordIdValue,
+  baseName,
+  baseValue,
   deletedName,
   deleted,
   deleteReasonName,
@@ -652,6 +685,8 @@ function NumericHistoryCard({
   tone: 'emerald' | 'amber';
   recordIdName: string;
   recordIdValue: string;
+  baseName: string;
+  baseValue: string;
   deletedName: string;
   deleted: boolean;
   deleteReasonName: string;
@@ -680,6 +715,7 @@ function NumericHistoryCard({
   return (
     <div className={`rounded-2xl border p-4 ${toneClass}`}>
       <input type="hidden" name={recordIdName} value={recordIdValue} />
+      <input type="hidden" name={baseName} value={baseValue} />
       <input type="hidden" name={deletedName} value={deleted ? '1' : ''} />
       {deleted ? (
         <>

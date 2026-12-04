@@ -1,3 +1,5 @@
+import type { Bd03UnmatchedReason } from '@/lib/bd03-allocation';
+
 export type Bd03ImportPreviewRow = {
   elderName: string;
   siteId: string;
@@ -6,6 +8,7 @@ export type Bd03ImportPreviewRow = {
   quotaType: string;
   price: number;
   matchedBy: 'caseNumber' | 'name';
+  isClosed: boolean;
 };
 
 export type Bd03ImportUnmatchedRow = {
@@ -13,7 +16,7 @@ export type Bd03ImportUnmatchedRow = {
   periodLabel: string;
   quotaType: string;
   price: number;
-  reason: 'notFound' | 'ambiguous';
+  reason: Bd03UnmatchedReason;
 };
 
 export type Bd03ImportActionState = {

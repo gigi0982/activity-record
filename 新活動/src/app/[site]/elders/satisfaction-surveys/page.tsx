@@ -8,6 +8,7 @@ import {
   ElderTrackingPageShell,
   EmptyTrackingState,
 } from '../ElderTrackingSummary';
+import { requirePageUser } from '@/lib/session';
 
 export default async function ElderSatisfactionSurveysPage({
   params,
@@ -16,6 +17,7 @@ export default async function ElderSatisfactionSurveysPage({
   params: Promise<{ site: string }>;
   searchParams: Promise<{ page?: string }>;
 }) {
+  await requirePageUser();
   const { site: siteId } = await params;
   const requestedPage = normalizePage((await searchParams).page);
   const elders = await prisma.elder.findMany({

@@ -3,8 +3,10 @@ import { Tag, Trash2, Sparkles, Plus } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
 import { BackLink } from '@/components/BackLink';
 import { createTopic, deleteTopic, seedDefaultTopics } from './actions';
+import { requirePageUser } from '@/lib/session';
 
 export default async function TopicsPage({ params }: { params: Promise<{ site: string }> }) {
+  await requirePageUser();
   const { site: siteId } = await params;
   const topics = await prisma.topic.findMany({
     where: { siteId, isActive: true },

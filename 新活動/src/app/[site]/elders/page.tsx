@@ -17,6 +17,8 @@ import {
 } from '@/lib/elder-signed-documents';
 import { FileSpreadsheet, Search, SlidersHorizontal, UserPlus, Users } from 'lucide-react';
 import { ElderList, type ElderListItem } from './ElderList';
+import { requirePageUser } from '@/lib/session';
+import { todayTW } from '@/lib/utils';
 
 const PAGE_SIZE = 10;
 const SIGNED_TARGET_TYPES = [
@@ -36,6 +38,7 @@ export default async function EldersPage({
   params: Promise<{ site: string }>;
   searchParams: Promise<{ q?: string; filter?: string; page?: string }>;
 }) {
+  await requirePageUser();
   const { site: siteId } = await params;
   const sp = await searchParams;
   const query = String(sp.q || '').trim().slice(0, 100);
@@ -131,7 +134,7 @@ export default async function EldersPage({
       skip: (page - 1) * PAGE_SIZE,
       take: PAGE_SIZE,
     });
-  const currentYear = new Date().getFullYear();
+  const currentYear = Number(todayTW().slice(0, 4));
   const elderIds = elders.map((elder) => elder.id);
   const signedApplicationLogs =
     elderIds.length > 0
@@ -172,7 +175,7 @@ export default async function EldersPage({
     if (!log.targetId) continue;
     if (log.targetType === 'elder.service_application_signed_pdf') {
       if (signedPdfDateByElderId.has(log.targetId)) continue;
-      signedPdfDateByElderId.set(log.targetId, log.createdAt.toISOString().split('T')[0]);
+      signedPdfDateByElderId.set(log.targetId, todayTW(log.createdAt));
       continue;
     }
     const current = uploadedSignedRecordsByElderId.get(log.targetId) || [];

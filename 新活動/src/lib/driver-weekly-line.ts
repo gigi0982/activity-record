@@ -37,8 +37,33 @@ type DriverWeeklyDetailDayGroup = {
   details: DriverWeeklyTripDetail[];
 };
 
-const WEEKDAY_LABELS = ['週一', '週二', '週三', '週四', '週五'] as const;
+// 週薪週期是上週六到本週五：週末車趟併入下一張週五發送的薪資單。
+const PAY_DAY_LABELS = ['週六', '週日', '週一', '週二', '週三', '週四', '週五'] as const;
+const PAY_LEAD_DAYS = 2;
 const MAX_TRIPS_PER_DAY_CARD = 10;
+
+function shiftDays(date: Date, days: number) {
+  return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() + days));
+}
+
+const isoDay = (date: Date) => date.toISOString().split('T')[0];
+
+/** weekStart（週一）那張薪資單的第一天：上週六。 */
+export function driverPayPeriodStart(weekStart: Date) {
+  return shiftDays(weekStart, -PAY_LEAD_DAYS);
+}
+
+/** date 所屬週薪週期的週一；週六、日算下一週。 */
+export function driverPayWeekStart(date: Date) {
+  const shifted = shiftDays(date, PAY_LEAD_DAYS);
+  return shiftDays(shifted, -((shifted.getUTCDay() + 6) % 7));
+}
+
+/** 薪資單涵蓋期間。stored 是薪資單當時存下的各日：含週末之前的單從週一起算。 */
+export function driverPeriodLabel(weekStart: Date, weekEnd: Date, stored?: { date: string }[]) {
+  const start = stored ? (stored[0]?.date ?? isoDay(weekStart)) : isoDay(driverPayPeriodStart(weekStart));
+  return `${start} ～ ${isoDay(weekEnd)}`;
+}
 
 export function getPublicAppUrl() {
   const candidates = [
@@ -56,32 +81,40 @@ export function getPublicAppUrl() {
   return found.replace(/\/$/, '');
 }
 
+/** 站點費率 → 保底薪資設定；每趟與保底都要大於 0 才啟用。 */
+export function getDriverSalaryRates(feeRates: unknown): DriverSalaryRates | undefined {
+  const rates = (feeRates ?? {}) as Record<string, number>;
+  return rates.driverFee > 0 && rates.driverMinDaily > 0
+    ? { perTrip: rates.driverFee, minDaily: rates.driverMinDaily }
+    : undefined;
+}
+
+/** 單日薪資：啟用保底時取「趟數×每趟」與保底較高者（保底每日只計一次），否則加總各趟薪資。週薪單與帳務共用。 */
+export function calculateDriverDailyFee(trips: { fee: unknown }[], rates?: DriverSalaryRates) {
+  if (trips.length === 0) return { fee: 0, calcNote: undefined };
+  if (rates && rates.perTrip > 0 && rates.minDaily > 0) {
+    const tripFee = trips.length * rates.perTrip;
+    return {
+      fee: Math.max(rates.minDaily, tripFee),
+      calcNote:
+        tripFee < rates.minDaily
+          ? `${trips.length}趟×$${rates.perTrip}=$${tripFee}，套用保底$${rates.minDaily}`
+          : `${trips.length}趟×$${rates.perTrip}`,
+    };
+  }
+  return { fee: trips.reduce((sum, trip) => sum + (trip.fee ? Number(trip.fee) : 0), 0), calcNote: undefined };
+}
+
 export function buildDriverWeeklySummary(
   weekStart: Date,
   trips: TripWithElder[],
   rates?: DriverSalaryRates
 ): { days: DriverWeeklyDaySummary[]; details: DriverWeeklyTripDetail[]; totalFee: number } {
-  const useRates = rates && rates.perTrip > 0 && rates.minDaily > 0;
-
-  const days = WEEKDAY_LABELS.map((weekdayLabel, index) => {
-    const date = new Date(Date.UTC(weekStart.getUTCFullYear(), weekStart.getUTCMonth(), weekStart.getUTCDate() + index));
-    const key = date.toISOString().split('T')[0];
+  const days = PAY_DAY_LABELS.map((weekdayLabel, index) => {
+    const key = isoDay(shiftDays(weekStart, index - PAY_LEAD_DAYS));
     const dayTrips = trips.filter((trip) => trip.date.toISOString().split('T')[0] === key);
 
-    let fee: number;
-    let calcNote: string | undefined;
-
-    if (useRates && dayTrips.length > 0) {
-      const tripFee = dayTrips.length * rates.perTrip;
-      fee = Math.max(rates.minDaily, tripFee);
-      if (tripFee < rates.minDaily) {
-        calcNote = `${dayTrips.length}趟×$${rates.perTrip}=$${tripFee}，套用保底$${rates.minDaily}`;
-      } else {
-        calcNote = `${dayTrips.length}趟×$${rates.perTrip}`;
-      }
-    } else {
-      fee = dayTrips.reduce((sum, trip) => sum + (trip.fee ? Number(trip.fee) : 0), 0);
-    }
+    const { fee, calcNote } = calculateDriverDailyFee(dayTrips, rates);
 
     return { date: key, weekdayLabel, fee, tripCount: dayTrips.length, calcNote };
   });
@@ -93,7 +126,7 @@ export function buildDriverWeeklySummary(
       return {
         id: trip.id,
         date,
-        weekdayLabel: dayIndex >= 0 ? WEEKDAY_LABELS[dayIndex] : date,
+        weekdayLabel: dayIndex >= 0 ? PAY_DAY_LABELS[dayIndex] : date,
         elderName: trip.elder?.name || null,
         directionLabel: trip.direction === 'pickup' ? '去程' : '回程',
         fee: trip.fee ? Number(trip.fee) : 0,

@@ -1,6 +1,9 @@
+import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
+import { lockSiteBilling } from '@/lib/billing-lock';
 import {
   MONTHLY_LOCK_CATEGORY,
+  type MonthlyBillingBasis,
   type MonthlyLockScope,
   buildMonthlyLockMarker,
   dateToMonthKey,
@@ -15,12 +18,18 @@ export type ActiveMonthlyLock = {
   scopes: MonthlyLockScope[];
   lockedBy: string;
   note: string;
+  billingBasis?: MonthlyBillingBasis;
   createdAt: Date;
 };
 
-export async function getActiveMonthlyLock(siteId: string, month: string, scope?: MonthlyLockScope) {
+export async function getActiveMonthlyLock(
+  siteId: string,
+  month: string,
+  scope?: MonthlyLockScope,
+  db: Prisma.TransactionClient = prisma
+) {
   const normalizedMonth = validateMonthKey(month);
-  const lock = await prisma.trackingItem.findFirst({
+  const lock = await db.trackingItem.findFirst({
     where: {
       siteId,
       category: MONTHLY_LOCK_CATEGORY,
@@ -41,13 +50,24 @@ export async function getActiveMonthlyLock(siteId: string, month: string, scope?
     scopes: meta.scopes,
     lockedBy: meta.lockedBy,
     note: meta.note,
+    billingBasis: meta.billingBasis,
     createdAt: lock.createdAt,
   } satisfies ActiveMonthlyLock;
 }
 
-export async function assertDateNotMonthlyLocked(siteId: string, date: Date, scope: MonthlyLockScope) {
+/**
+ * 一定要在寫入的那個交易裡呼叫：先和「鎖定本月資料」排同一個據點鎖再查，
+ * 檢查通過到寫入提交之間，月結插不進來。
+ */
+export async function assertDateNotMonthlyLocked(
+  tx: Prisma.TransactionClient,
+  siteId: string,
+  date: Date,
+  scope: MonthlyLockScope
+) {
+  await lockSiteBilling(tx, siteId);
   const month = dateToMonthKey(date);
-  const lock = await getActiveMonthlyLock(siteId, month, scope);
+  const lock = await getActiveMonthlyLock(siteId, month, scope, tx);
   if (!lock) return;
 
   throw new Error(

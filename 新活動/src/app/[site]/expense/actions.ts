@@ -12,9 +12,12 @@ import {
   canManageAllExpenseCategories,
 } from '@/lib/expense-visibility';
 import { assertDateNotMonthlyLocked } from '@/lib/monthly-lock-server';
+import { BILLING_TX } from '@/lib/billing-lock';
+import { DRIVER_SALARY_CATEGORY, syncDriverDailyExpense } from '@/lib/driver-expense';
 import { writeAuditLog } from '@/lib/audit-log';
 import {
   getQuickMealSourceLabels,
+  QUICK_AUTO_CREATED_BY,
   QUICK_MEAL_SOURCE_LABELS,
   formatQuickMealSourceMarker,
   type QuickMealSource,
@@ -217,19 +220,20 @@ export async function createFinance(siteId: string, formData: FormData) {
   const description = await buildLunchExpenseDescription(siteId, formData, amount, category);
 
   const recordDate = new Date(date);
-  await assertDateNotMonthlyLocked(siteId, recordDate, 'finance');
-
-  await prisma.financeRecord.create({
-    data: {
-      siteId,
-      type,
-      category,
-      amount,
-      date: recordDate,
-      description,
-      createdBy: user.name,
-    },
-  });
+  await prisma.$transaction(async (tx) => {
+    await assertDateNotMonthlyLocked(tx, siteId, recordDate, 'finance');
+    await tx.financeRecord.create({
+      data: {
+        siteId,
+        type,
+        category,
+        amount,
+        date: recordDate,
+        description,
+        createdBy: user.name,
+      },
+    });
+  }, BILLING_TX);
 
   revalidatePath(`/${siteId}/expense`);
   revalidatePath(`/${siteId}/fees`);
@@ -262,14 +266,15 @@ export async function createQuickAccounting(formData: FormData) {
     guard(siteId, user);
   });
 
-  await Promise.all(siteIds.map((siteId) => assertDateNotMonthlyLocked(siteId, recordDate, 'finance')));
-
   const splitCount = type === 'expense' ? siteIds.length : 1;
   const baseCents = Math.floor(amountCents / splitCount);
   const remainderCents = amountCents % splitCount;
 
-  await prisma.$transaction(
-    siteIds.map((siteId, index) => {
+  await prisma.$transaction(async (tx) => {
+    // 依排序後的順序上鎖（和 BD03 匯入相同），多據點分攤才不會互卡。
+    for (const siteId of [...siteIds].sort()) await assertDateNotMonthlyLocked(tx, siteId, recordDate, 'finance');
+
+    for (const [index, siteId] of siteIds.entries()) {
       const shareCents = type === 'expense' ? baseCents + (index < remainderCents ? 1 : 0) : amountCents;
       const splitNote =
         type === 'expense' && splitCount > 1
@@ -277,7 +282,7 @@ export async function createQuickAccounting(formData: FormData) {
           : '';
       const finalDescription = [splitNote, description].filter(Boolean).join(' ');
 
-      return prisma.financeRecord.create({
+      await tx.financeRecord.create({
         data: {
           siteId,
           type,
@@ -288,8 +293,8 @@ export async function createQuickAccounting(formData: FormData) {
           createdBy: user.name,
         },
       });
-    }),
-  );
+    }
+  }, BILLING_TX);
 
   siteIds.forEach((siteId) => {
     revalidatePath(`/${siteId}/expense`);
@@ -306,9 +311,17 @@ export async function deleteFinance(siteId: string, id: string) {
   if (!canManageAllExpenseCategories(user.role) && !canAccessExpenseCategory(user.role, r.category)) {
     throw new Error('FORBIDDEN');
   }
-  await assertDateNotMonthlyLocked(siteId, r.date, 'finance');
-
-  await prisma.financeRecord.delete({ where: { id } });
+  await prisma.$transaction(async (tx) => {
+    await assertDateNotMonthlyLocked(tx, siteId, r.date, 'finance');
+    // 自動計算的駕駛薪資跟著車趟走：車趟還在就不能只刪支出，否則週薪單有付、帳上沒有。
+    const derivedFromTrips = r.category === DRIVER_SALARY_CATEGORY && r.createdBy === QUICK_AUTO_CREATED_BY;
+    if (derivedFromTrips && (await tx.driverTrip.count({ where: { siteId, date: r.date } })) > 0) {
+      throw new Error('這筆駕駛薪資是依當日車趟自動計算的，請到司機報表或快速登記更正車趟。');
+    }
+    await tx.financeRecord.delete({ where: { id } });
+    // 人工薪資會取代自動薪資：刪掉後當日若還有車趟，要補回依車趟計算的支出。
+    if (r.category === DRIVER_SALARY_CATEGORY && !derivedFromTrips) await syncDriverDailyExpense(tx, siteId, r.date);
+  }, BILLING_TX);
   await writeAuditLog({
     action: 'finance.delete',
     siteId,

@@ -2,8 +2,10 @@ import { BackLink } from '@/components/BackLink';
 import { ImportElderForm } from './ImportElderForm';
 import { commitElderImport, previewElderImport } from './actions';
 import { initialImportState } from './state';
+import { requirePageUser } from '@/lib/session';
 
 export default async function ImportEldersPage({ params }: { params: Promise<{ site: string }> }) {
+  await requirePageUser();
   const { site: siteId } = await params;
   const previewAction = previewElderImport.bind(null, siteId);
   const commitAction = commitElderImport.bind(null, siteId);

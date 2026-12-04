@@ -107,7 +107,7 @@ export async function POST(request: NextRequest) {
       trustedDeviceToken: request.cookies.get(TRUSTED_DEVICE_COOKIE)?.value,
       userAgent,
     });
-    if (!result.success || !result.user) {
+    if (!result.success || !result.user || !result.sessionVersion) {
       await recordLoginAttempt({
         name,
         ipAddress,
@@ -166,7 +166,7 @@ export async function POST(request: NextRequest) {
       },
     });
 
-    const token = await createSessionToken(result.user);
+    const token = await createSessionToken(result.user, result.sessionVersion);
     const res = NextResponse.json({ success: true, user: result.user });
     res.cookies.set(SESSION_COOKIE, token, {
       httpOnly: true,

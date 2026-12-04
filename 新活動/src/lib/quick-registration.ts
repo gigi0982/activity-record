@@ -51,12 +51,40 @@ export type QuickRegistrationActivityInput = {
   time: string | null;
   topic?: string | null;
   createdBy?: string | null;
-  participants: { elderId: string; notes: string | null }[];
+  participants: (QuickParticipantRow & { elderId: string; notes: string | null })[];
 };
+
+export type QuickParticipantRow = {
+  notes?: string | null;
+  focusScore?: number | null;
+  interactionScore?: number | null;
+  attentionScore?: number | null;
+  level?: string | null;
+};
+
+/** 參與列除了出席狀態標記外沒有任何評分或備註，才算「空白」可以合併。 */
+export function isPlainQuickParticipant(row: QuickParticipantRow) {
+  return !row.focusScore && !row.interactionScore && !row.attentionScore && !row.level && !stripQuickSystemMarkers(row.notes);
+}
+
+/** 一位長者某時段快速活動參與列上的評分與備註；取消出席會刪掉整列，刪之前要確認操作者看過現在的內容。 */
+export function quickRatingFingerprint(activities: QuickRegistrationActivityInput[], time: string, elderId: string) {
+  const rated = activities
+    .filter((activity) => activity.time === time && activity.createdBy === QUICK_AUTO_CREATED_BY)
+    .flatMap((activity) => activity.participants)
+    .filter((row) => row.elderId === elderId && !isPlainQuickParticipant(row))
+    .map((row) =>
+      JSON.stringify([row.focusScore ?? null, row.interactionScore ?? null, row.attentionScore ?? null, row.level ?? null, stripQuickSystemMarkers(row.notes)])
+    );
+  return JSON.stringify(rated.sort());
+}
 
 export type QuickActivitySyncCandidate = {
   id: string;
-  createdBy?: string | null;
+  topic?: string | null;
+  activityName?: string | null;
+  // 必填：少了它就認不出哪些是快速登記建立的活動（曾因漏選欄位而找不到主活動）。
+  createdBy: string | null;
   leader?: string | null;
   coLeader?: string | null;
   recorder?: string | null;
@@ -65,6 +93,7 @@ export type QuickActivitySyncCandidate = {
   // 只需要知道有沒有照片；照片本身是 base64，不要為了判斷而整包撈出來。
   photoCount?: number;
   purposes?: string[];
+  participants?: QuickParticipantRow[];
 };
 
 export type QuickRegistrationDriverTripInput = {
@@ -96,6 +125,8 @@ export type QuickRegistrationRowDefaults = QuickRegistrationElderInput & {
   defaultSelfPM: boolean;
   defaultElderMealSource: QuickMealSource;
   defaultCaregiverMealSource: QuickMealSource;
+  ratingBaseAM: string;
+  ratingBasePM: string;
 };
 
 export type BuildQuickRegistrationRowsOptions = {
@@ -237,6 +268,14 @@ function isQuickAutoCreatedActivity(activity: { createdBy?: string | null }) {
   return activity.createdBy === QUICK_AUTO_CREATED_BY;
 }
 
+/** 主題與名稱沒有另外填過，或和要保留的那筆一樣：合併掉不會弄丟字。 */
+function hasMergeableLabel(activity: QuickActivitySyncCandidate, target: QuickActivitySyncCandidate) {
+  return (
+    [activity.topic, activity.activityName].every((label) => !label || label === '快速活動') ||
+    (activity.topic === target.topic && activity.activityName === target.activityName)
+  );
+}
+
 function isSafeQuickActivityDuplicate(activity: QuickActivitySyncCandidate) {
   return (
     isQuickAutoCreatedActivity(activity) &&
@@ -246,7 +285,9 @@ function isSafeQuickActivityDuplicate(activity: QuickActivitySyncCandidate) {
     !activity.materials &&
     !activity.notes &&
     (activity.photoCount ?? 0) === 0 &&
-    (activity.purposes?.length ?? 0) === 0
+    (activity.purposes?.length ?? 0) === 0 &&
+    // 參與者帶有評分或備註的活動不是空白，不能被合併或清掉。
+    (activity.participants ?? []).every(isPlainQuickParticipant)
   );
 }
 
@@ -259,7 +300,7 @@ export function resolveQuickActivitySyncTarget(activities: QuickActivitySyncCand
     existingActivity,
     duplicateIds: duplicateActivities.map((activity) => activity.id),
     safeDuplicateIds: duplicateActivities
-      .filter((activity) => isSafeQuickActivityDuplicate(activity))
+      .filter((activity) => isSafeQuickActivityDuplicate(activity) && hasMergeableLabel(activity, existingActivity!))
       .map((activity) => activity.id),
   };
 }
@@ -368,11 +409,51 @@ export function buildQuickRegistrationRows({
     defaultSelfPM: autoFinanceRecords.some((record) => hasQuickMarker(record.description, elder.id, 'selfPM')),
     defaultElderMealSource: elderMealSourceByElderId.get(elder.id) ?? '',
     defaultCaregiverMealSource: caregiverMealSourceByElderId.get(elder.id) ?? '',
+    ratingBaseAM: quickRatingFingerprint(activities, AM_LABEL, elder.id),
+    ratingBasePM: quickRatingFingerprint(activities, PM_LABEL, elder.id),
   }));
 }
 
+/** 開啟畫面時一位長者當日的登記內容；儲存時和資料庫現況比對，別人先改過就不覆蓋。 */
+export function quickRowFingerprint(row: QuickRegistrationRowFields) {
+  return JSON.stringify([
+    row.defaultAmStatus,
+    row.defaultPmStatus,
+    row.defaultPickup,
+    row.defaultDropoff,
+    row.defaultCaregiverPickup,
+    row.defaultCaregiverDropoff,
+    row.defaultMeal,
+    row.defaultCaregiverMeal,
+    row.defaultElderMealSource,
+    row.defaultCaregiverMealSource,
+  ]);
+}
+
+type QuickRegistrationRowFields = Pick<
+  QuickRegistrationRowDefaults,
+  | 'defaultAmStatus'
+  | 'defaultPmStatus'
+  | 'defaultPickup'
+  | 'defaultDropoff'
+  | 'defaultCaregiverPickup'
+  | 'defaultCaregiverDropoff'
+  | 'defaultMeal'
+  | 'defaultCaregiverMeal'
+  | 'defaultElderMealSource'
+  | 'defaultCaregiverMealSource'
+>;
+
 export function quickParticipantStatusMarker(status: QuickSlotStatus) {
   return `[quickStatus:${status}]`;
+}
+
+/** 快速登記從快速活動的參與列讀出席；這個指紋變了就等於改了快速登記。評分與備註文字不算。 */
+export function quickAttendanceKey(participants: { elderId: string; notes?: string | null }[]) {
+  return participants
+    .map((participant) => `${participant.elderId}:${getQuickParticipantStatus(participant.notes) ?? 'regular'}`)
+    .sort()
+    .join();
 }
 
 export function getQuickParticipantStatus(notes: string | null | undefined): QuickSlotStatus | null {
@@ -516,20 +597,47 @@ export function buildLunchReconciliation(
   return rows;
 }
 
-export function resolveQuickSlotStatuses(
-  submitted: Map<string, QuickSlotStatus>,
-  existing: Map<string, QuickSlotStatus>,
-  preserveExistingWhenSubmittedEmpty: boolean
-) {
-  if (submitted.size > 0 || !preserveExistingWhenSubmittedEmpty) return submitted;
-  return new Map(existing);
+/** 人次判定：只有「待確認」不算出席；手動活動的參與者沒有標記，照算出席。 */
+export function isAttendedParticipant(notes: string | null | undefined) {
+  return getQuickParticipantStatus(notes) !== 'pending';
 }
 
-export function resolveQuickSelectedIds(
-  submitted: Set<string>,
-  existing: Set<string>,
-  preserveExistingWhenSubmittedEmpty: boolean
+/**
+ * 快速登記的交通收入，同一天卻沒有對應車趟（過去可從司機報表刪車趟，收入帳會留下）。
+ * 比對鍵與快速登記儲存時相同：日期、長者、去回程、是否外傭。
+ */
+export function findOrphanTransportIncome<T extends { date: Date; description: string | null }>(
+  records: T[],
+  trips: { date: Date; elderId: string | null; direction: string; notes: string | null }[]
 ) {
-  if (submitted.size > 0 || !preserveExistingWhenSubmittedEmpty) return submitted;
-  return new Set(existing);
+  const key = (date: Date, elderId: string | null, direction: string, caregiver: boolean) =>
+    `${date.toISOString().slice(0, 10)}|${elderId}|${direction}|${caregiver}`;
+  const tripKeys = new Set(
+    trips.map((trip) => key(trip.date, trip.elderId, trip.direction, Boolean(trip.notes?.includes('外傭'))))
+  );
+  return records.filter((record) => {
+    const match = record.description?.match(/\[quick:([^:\]]+):(pickup|dropoff|caregiverPickup|caregiverDropoff)\]/);
+    if (!match) return false;
+    const [, elderId, kind] = match;
+    const direction = kind.toLowerCase().endsWith('pickup') ? 'pickup' : 'dropoff';
+    return !tripKeys.has(key(record.date, elderId, direction, kind.startsWith('caregiver')));
+  });
+}
+
+/** 本月在指定日期之前的長者 BD03 趟次（不含外傭）。 */
+export function countQuickElderTripsBefore(
+  trips: { elderId: string | null; direction: string; notes: string | null; date: Date }[],
+  beforeDate: string
+) {
+  const tripCounts = new Map<string, number>();
+  for (const trip of trips) {
+    if (!trip.elderId || trip.date.toISOString().slice(0, 10) >= beforeDate) continue;
+    if (
+      (trip.direction === 'pickup' || trip.direction === 'dropoff') &&
+      isQuickElderTransportTrip(trip.notes, trip.elderId, trip.direction)
+    ) {
+      tripCounts.set(trip.elderId, (tripCounts.get(trip.elderId) ?? 0) + 1);
+    }
+  }
+  return tripCounts;
 }

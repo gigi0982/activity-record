@@ -2,6 +2,7 @@ import { FileSpreadsheet } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
 import { formatDateInput } from '@/lib/date-utils';
 import {
+  mergeCaregiverBurdenHistory,
   normalizeCareVisitRecords,
   normalizeCaregiverBurdenScaleRecords,
   normalizeSatisfactionSurveyRecords,
@@ -13,7 +14,7 @@ import {
   normalizeSiteAssessmentRecords,
 } from '@/lib/elder-assessment';
 import { getCertificateReminder } from '@/lib/elder-support';
-import { requireUser } from '@/lib/session';
+import { requirePageUser } from '@/lib/session';
 import {
   AssessmentScalesCenter,
   type AssessmentCenterItem,
@@ -25,6 +26,7 @@ import {
   EmptyTrackingState,
 } from '../ElderTrackingSummary';
 import { restoreElderAssessmentRecord, updateElderAssessmentTracking } from '../actions';
+import { returnFormError } from '@/lib/form-error';
 
 export default async function ElderAssessmentScalesPage({
   params,
@@ -38,8 +40,22 @@ export default async function ElderAssessmentScalesPage({
   const focusedElderId = sp.elder || null;
   const focusedItem = parseAssessmentFocus(sp.focus);
   const shouldOpenEditor = sp.edit === '1';
-  const currentUser = await requireUser();
+  const currentUser = await requirePageUser();
   const isSuperAdmin = currentUser.role === 'superAdmin';
+
+  async function updateTrackingAction(elderId: string, formData: FormData) {
+    'use server';
+    return returnFormError(() => updateElderAssessmentTracking(siteId, elderId, formData));
+  }
+  // 線上填寫的照顧者負荷量表放在獨立資料表，要和人工登錄合併才是完整歷程。
+  const submittedBurdenSurveys = await prisma.caregiverBurdenSurvey.findMany({
+    where: { siteId, submittedAt: { not: null }, totalScore: { not: null } },
+    select: { elderId: true, submittedAt: true, totalScore: true, note: true },
+  });
+  const onlineBurdenByElder = new Map<string, typeof submittedBurdenSurveys>();
+  for (const survey of submittedBurdenSurveys) {
+    onlineBurdenByElder.set(survey.elderId, [...(onlineBurdenByElder.get(survey.elderId) ?? []), survey]);
+  }
   const elders = await prisma.elder.findMany({
     where: { siteId, isActive: true },
     select: {
@@ -52,6 +68,7 @@ export default async function ElderAssessmentScalesPage({
       siteAssessment: true,
       npiqAssessments: {
         select: {
+          id: true,
           assessedAt: true,
           score: true,
           notes: true,
@@ -60,6 +77,7 @@ export default async function ElderAssessmentScalesPage({
       },
       diagnosisCertificates: {
         select: {
+          id: true,
           documentDate: true,
           notes: true,
         },
@@ -79,11 +97,13 @@ export default async function ElderAssessmentScalesPage({
   const items: AssessmentCenterItem[] = elders
     .map((elder) => {
       const npiqHistory = elder.npiqAssessments.map((record) => ({
+        id: record.id,
         assessedAt: formatDateInput(record.assessedAt),
         score: record.score,
         note: record.notes || '',
       }));
       const certificateHistory = elder.diagnosisCertificates.map((record) => ({
+        id: record.id,
         assessedAt: formatDateInput(record.documentDate),
         note: record.notes || '',
       }));
@@ -96,13 +116,10 @@ export default async function ElderAssessmentScalesPage({
         score: record.score,
         note: record.note,
       }));
-      const caregiverBurdenHistory = normalizeCaregiverBurdenScaleRecords(
-        elder.caregiverBurdenScales
-      ).map((record) => ({
-        assessedAt: record.assessedAt,
-        score: record.score,
-        note: record.note,
-      }));
+      const caregiverBurdenHistory = mergeCaregiverBurdenHistory(
+        normalizeCaregiverBurdenScaleRecords(elder.caregiverBurdenScales),
+        onlineBurdenByElder.get(elder.id) ?? []
+      );
       const allCareVisitRecords = normalizeCareVisitRecords(elder.careVisitRecords, { includeDeleted: true });
       const allSatisfactionSurveys = normalizeSatisfactionSurveyRecords(elder.satisfactionSurveys, { includeDeleted: true });
       const allCaregiverBurdenScales = normalizeCaregiverBurdenScaleRecords(elder.caregiverBurdenScales, { includeDeleted: true });
@@ -299,7 +316,7 @@ export default async function ElderAssessmentScalesPage({
         <AssessmentScalesCenter
           siteId={siteId}
           elders={items}
-          updateTrackingAction={updateElderAssessmentTracking.bind(null, siteId)}
+          updateTrackingAction={updateTrackingAction}
           restoreRecordAction={restoreElderAssessmentRecord.bind(null, siteId)}
           isSuperAdmin={isSuperAdmin}
           focusedElderId={focusedElderId}

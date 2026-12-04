@@ -61,6 +61,8 @@ export async function pushLineMessages(userId: string, messages: unknown[], chan
       to: userId,
       messages,
     }),
+    // 逾時要明確拋錯，呼叫端才能記成「結果未知」而不是卡到函式被砍。
+    signal: AbortSignal.timeout(10_000),
   });
   if (!res.ok) {
     const body = await res.text();

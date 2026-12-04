@@ -12,28 +12,35 @@ import {
   SIGNED_DOCUMENT_DEFINITIONS,
   buildSignedDocumentHref,
   getSignedDocumentDefinition,
-  hasSignedDocumentForYear,
+  hasSignedDocumentSummaryForYear,
   latestSignedDocumentRecord,
+  type SignedDocumentSummary,
   type SignedDocumentType,
   type SignedDocumentRecord,
 } from '@/lib/elder-signed-documents';
 import { initialSignedDocumentUploadState, type SignedDocumentUploadState } from './signed-document-upload-state';
+import { todayTW } from '@/lib/utils';
 
 export function SignedDocumentsField({
   siteId,
   elderId,
   initialSignedDocumentRecords = [],
+  signedDocumentSummaries,
   uploadAction,
 }: {
   siteId: string;
   elderId?: string;
+  /** 只含畫面要展示的最新幾筆；不可拿來判斷年度狀態。 */
   initialSignedDocumentRecords?: SignedDocumentRecord[];
+  /** 該長者全部紀錄的型別與簽署日，年度「已補登」以它為準；未提供時退回用展示清單。 */
+  signedDocumentSummaries?: SignedDocumentSummary[];
   uploadAction?: (
     state: SignedDocumentUploadState,
     formData: FormData
   ) => Promise<SignedDocumentUploadState>;
 }) {
-  const currentYear = new Date().getFullYear();
+  const currentYear = Number(todayTW().slice(0, 4));
+  const statusSource = signedDocumentSummaries ?? initialSignedDocumentRecords;
   const recordsByType = useMemo(() => {
     const map = new Map<SignedDocumentType, SignedDocumentRecord[]>();
     for (const definition of SIGNED_DOCUMENT_DEFINITIONS) {
@@ -53,8 +60,8 @@ export function SignedDocumentsField({
         const records = recordsByType.get(definition.type) || [];
         const latestUploadedRecord = latestSignedDocumentRecord(records, definition.type);
         const hasCurrentYearRecord = definition.yearlyRenewal
-          ? hasSignedDocumentForYear(records, definition.type, currentYear)
-          : records.length > 0;
+          ? hasSignedDocumentSummaryForYear(statusSource, definition.type, currentYear)
+          : statusSource.some((summary) => summary.documentType === definition.type);
         const href = buildSignedDocumentHref(definition.type, siteId, elderId);
 
         return (
@@ -271,7 +278,7 @@ function SignedDocumentUploadForm({
           <input
             type="date"
             name="signedDocumentSignedAt"
-            defaultValue={new Date().toISOString().split('T')[0]}
+            defaultValue={todayTW()}
             className="min-h-11 w-full rounded-xl border border-gray-300 px-3 py-2 text-sm"
             required
           />

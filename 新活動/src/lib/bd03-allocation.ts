@@ -19,17 +19,30 @@ export type Bd03ElderCandidate = {
   name: string;
   caseNumber: string | null;
   siteId: string;
+  /** 已結案。呼叫端須先排除已刪除（停用且無結案日期）的長者。 */
+  isClosed: boolean;
 };
 
 export type Bd03MatchedAllocation = Bd03AllocationRow & {
   elderId: string;
   elderName: string;
   siteId: string;
+  isClosed: boolean;
   matchedBy: 'caseNumber' | 'name';
 };
 
+export type Bd03UnmatchedReason = 'notFound' | 'ambiguous' | 'closedNameOnly' | 'caseMismatch' | 'caseNameConflict';
+
+export const BD03_UNMATCHED_REASON_LABELS: Record<Bd03UnmatchedReason, string> = {
+  notFound: '系統查無此長者',
+  ambiguous: '待核對：符合的長者不只一位（含已結案），請確認主檔個案編號',
+  closedNameOnly: '待核對：同名長者已結案，需以個案編號確認',
+  caseMismatch: '待核對：同名長者的個案編號不同',
+  caseNameConflict: '待核對：個案編號與姓名指向不同長者',
+};
+
 export type Bd03UnmatchedAllocation = Bd03AllocationRow & {
-  reason: 'notFound' | 'ambiguous';
+  reason: Bd03UnmatchedReason;
   candidateNames: string[];
 };
 
@@ -78,7 +91,10 @@ function toTrimmedString(value: unknown): string | null {
 }
 
 function toPrice(value: unknown): number | null {
-  const numeric = typeof value === 'string' ? Number(value.replace(/,/g, '')) : value;
+  const text = typeof value === 'string' ? value.replace(/,/g, '').trim() : value;
+  // Number('') 是 0：空白代表缺值，不能拿去覆蓋既有額度。
+  if (text === '') return null;
+  const numeric = typeof text === 'string' ? Number(text) : text;
   if (typeof numeric !== 'number' || !Number.isFinite(numeric) || numeric < 0) return null;
   return numeric;
 }
@@ -143,9 +159,15 @@ export function parseBd03AllocationJson(text: string): Bd03ParseResult {
   return { ok: true, rows, skipped };
 }
 
+/** 兩個案號的字母／數字排列相同，代表出自同一套編號（衛福部案號 vs 據點自編號則不同）。 */
+function isSameCaseNumberFormat(a: string, b: string) {
+  const shape = (value: string) => value.trim().replace(/[A-Za-z]/g, 'A').replace(/\d/g, '9');
+  return shape(a) === shape(b);
+}
+
 /**
- * 以個案編號優先、姓名次之比對長者。
- * 同名多筆且無個案編號可判斷時列為 ambiguous，交由人工確認，不猜測。
+ * 以個案編號優先（含已結案者）、姓名次之比對長者。無法唯一確認歸屬時列為待核對，不猜測：
+ * 只靠姓名時，不寫給已結案者、不寫給同一套編號但案號不同的人，同名（含已結案）多位也不寫。
  */
 export function matchAllocationsToElders(
   rows: Bd03AllocationRow[],
@@ -164,47 +186,88 @@ export function matchAllocationsToElders(
 
   const matched: Bd03MatchedAllocation[] = [];
   const unmatched: Bd03UnmatchedAllocation[] = [];
+  const accept = (row: Bd03AllocationRow, elder: Bd03ElderCandidate, matchedBy: 'caseNumber' | 'name') =>
+    matched.push({
+      ...row,
+      elderId: elder.id,
+      elderName: elder.name,
+      siteId: elder.siteId,
+      isClosed: elder.isClosed,
+      matchedBy,
+    });
+  const reject = (row: Bd03AllocationRow, reason: Bd03UnmatchedReason, candidates: Bd03ElderCandidate[]) =>
+    unmatched.push({ ...row, reason, candidateNames: candidates.map((elder) => elder.name) });
 
   for (const row of rows) {
     const caseMatches = row.caseNo ? byCaseNumber.get(row.caseNo) ?? [] : [];
-    if (caseMatches.length === 1) {
-      const elder = caseMatches[0];
-      matched.push({
-        ...row,
-        elderId: elder.id,
-        elderName: elder.name,
-        siteId: elder.siteId,
-        matchedBy: 'caseNumber',
-      });
+    if (caseMatches.length > 0) {
+      const sameName = caseMatches.filter((elder) => elder.name.trim() === row.name);
+      // 案號對到甲、姓名卻是另一位長者乙：其中一邊登錯，不能猜。（只是姓名打錯字時沒有乙，照案號寫入。）
+      const namedElsewhere = byName.get(row.name) ?? [];
+      if (sameName.length === 0 && namedElsewhere.length > 0) {
+        reject(row, 'caseNameConflict', [...caseMatches, ...namedElsewhere]);
+        continue;
+      }
+      const pool = sameName.length > 0 ? sameName : caseMatches;
+      // 同案號有多筆（例如重新收案另建主檔）時，以唯一在案的那筆為準。
+      const open = pool.filter((elder) => !elder.isClosed);
+      const chosen = open.length === 1 ? open[0] : pool.length === 1 ? pool[0] : null;
+      if (chosen) accept(row, chosen, 'caseNumber');
+      else reject(row, 'ambiguous', pool);
       continue;
     }
 
     const nameMatches = byName.get(row.name) ?? [];
-    if (nameMatches.length === 1) {
-      const elder = nameMatches[0];
-      matched.push({
-        ...row,
-        elderId: elder.id,
-        elderName: elder.name,
-        siteId: elder.siteId,
-        matchedBy: 'name',
-      });
-      continue;
-    }
-
-    unmatched.push({
-      ...row,
-      reason: nameMatches.length > 1 ? 'ambiguous' : 'notFound',
-      candidateNames: nameMatches.map((elder) => elder.name),
-    });
+    const [only] = nameMatches;
+    if (!only) reject(row, 'notFound', nameMatches);
+    else if (nameMatches.length > 1) reject(row, 'ambiguous', nameMatches);
+    else if (only.isClosed) reject(row, 'closedNameOnly', nameMatches);
+    else if (row.caseNo && only.caseNumber && isSameCaseNumberFormat(row.caseNo, only.caseNumber)) {
+      reject(row, 'caseMismatch', nameMatches);
+    } else accept(row, only, 'name');
   }
 
   return { matched, unmatched };
 }
 
+/** 服務月份 YYYY-MM → 民國年月（2026-07 → 11507）。 */
+export function monthToRocYearMonth(month: string): number {
+  const [year, monthNumber] = month.split('-').map(Number);
+  return (year - 1911) * 100 + monthNumber;
+}
+
+/**
+ * 首次匯入會覆寫主檔額度，匯入前的原值另存成年月 0 的分配紀錄，供更早的月份計費。
+ * price 欄位必填且匯入金額不會是負數，因此用 -1 表示主檔原本沒填額度。
+ */
+export const BD03_BASELINE_YYYMM = 0;
+export const BD03_BASELINE_TYPE = '匯入前主檔額度';
+
+export function bd03BaselinePrice(masterQuota: unknown) {
+  return masterQuota === null || masterQuota === undefined ? -1 : Number(masterQuota);
+}
+
+/**
+ * 服務月份適用的 BD03 額度：加總該月的匯入分配；該月沒有匯入就沿用之前最近一次匯入的月份；
+ * 這個月以前完全沒有匯入紀錄時，才用長者主檔上的額度。
+ */
+export function resolveBd03Quota(
+  allocations: { yyymm: number; price: unknown }[],
+  yyymm: number,
+  masterQuota: number | null
+): number | null {
+  const applicable = allocations.filter((allocation) => allocation.yyymm <= yyymm);
+  if (applicable.length === 0) return masterQuota;
+  const latest = Math.max(...applicable.map((allocation) => allocation.yyymm));
+  const total = applicable
+    .filter((allocation) => allocation.yyymm === latest)
+    .reduce((sum, allocation) => sum + Number(allocation.price), 0);
+  return total < 0 ? null : total;
+}
+
 /** 取每位長者最新分配年月的額度合計，用來同步 Elder.bd03Quota。 */
 export function summarizeLatestQuotaByElder(
-  allocations: Bd03MatchedAllocation[]
+  allocations: { elderId: string; yyymm: number; price: number }[]
 ): Map<string, { yyymm: number; total: number }> {
   const latest = new Map<string, { yyymm: number; total: number }>();
   for (const allocation of allocations) {

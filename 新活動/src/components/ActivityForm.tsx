@@ -8,6 +8,12 @@ import { compressImageToDataUrl } from '@/lib/client-image';
 import { uploadActivityPhoto } from '@/lib/activity-photo-upload';
 import { MAX_ACTIVITY_PHOTOS, parseActivityPhotos } from '@/lib/activity-photos';
 import {
+  type ActivityDraft as BaseActivityDraft,
+  readActivityDraft as readDraft,
+  resolveDraftPhotos,
+  writeActivityDraft as writeDraft,
+} from '@/lib/activity-draft';
+import {
   type ActivityScheduleHint,
   findScheduleHintForActivity,
   getActivityPeriodFromTime,
@@ -25,7 +31,10 @@ export interface Participant {
 }
 
 interface Props {
-  action: (formData: FormData) => Promise<void>;
+  /** 預期內的失敗用回傳 errorMessage；更新成功回傳新的版本指紋。 */
+  action: (formData: FormData) => Promise<void | { errorMessage?: string; version?: string }>;
+  /** 編輯既有活動時的版本指紋，儲存時伺服器用它判斷這段期間有沒有人改過。 */
+  version?: string;
   elders: { id: string; name: string }[];
   topicSuggestions?: string[];
   topicManageHref?: string;
@@ -55,18 +64,11 @@ type ActivityFormState = {
   saved: boolean;
 };
 
-type ActivityDraft = {
-  version: 1;
-  savedAt: number;
-  values: Record<string, string>;
-  participants: Participant[];
-  photos: string[];
-};
-
-const ACTIVITY_DRAFT_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+type ActivityDraft = BaseActivityDraft<Participant>;
 
 export function ActivityForm({
   action,
+  version,
   elders,
   topicSuggestions = [],
   topicManageHref,
@@ -83,7 +85,10 @@ export function ActivityForm({
   const handledResponseIdRef = useRef(0);
   const lastSubmittedDraftRef = useRef<ActivityDraft | null>(null);
   const didPersistControlledStateRef = useRef(false);
-  const [initialDraft] = useState(() => readActivityDraft(draftStorageKey));
+  const [initialDraft, setInitialDraft] = useState(() => readActivityDraft(draftStorageKey));
+  // 草稿要沿用它填寫當時的版本，舊草稿才不會被當成基於最新資料。
+  const baseVersionRef = useRef(initialDraft ? initialDraft.values.baseVersion ?? '' : version ?? '');
+  const saveFailedRef = useRef(false);
   const [draftWarning, setDraftWarning] = useState<string | null>(null);
   const [participants, setParticipants] = useState<Participant[]>(
     initialDraft?.participants ?? defaultValues.participants ?? []
@@ -100,22 +105,32 @@ export function ActivityForm({
   const [leader, setLeader] = useState(initialDraft?.values.leader ?? defaultValues.leader ?? initialSchedule?.leader ?? '');
   const [coLeader, setCoLeader] = useState(initialDraft?.values.coLeader ?? defaultValues.coLeader ?? '');
   const [recorder, setRecorder] = useState(initialDraft?.values.recorder ?? defaultValues.recorder ?? '');
-  const [photos, setPhotos] = useState<string[]>(initialDraft?.photos ?? parsePhotoList(defaultValues.photos));
+  // 草稿若沒能暫存照片，要沿用活動已保存的照片，而不是當成使用者刪光了。
+  const [photos, setPhotos] = useState<string[]>(() =>
+    resolveDraftPhotos(initialDraft, parsePhotoList(defaultValues.photos))
+  );
   const [manualPhotoText, setManualPhotoText] = useState('');
   const [photoError, setPhotoError] = useState<string | null>(null);
   const [isProcessingPhotos, setIsProcessingPhotos] = useState(false);
   const [formState, formAction] = useActionState(
     async (prevState: ActivityFormState, formData: FormData): Promise<ActivityFormState> => {
+      const failed = (errorMessage: string) => {
+        saveFailedRef.current = true;
+        return { errorMessage, responseId: prevState.responseId + 1, saved: false };
+      };
       try {
-        await action(formData);
+        saveFailedRef.current = false;
+        formData.set('baseVersion', baseVersionRef.current);
+        const result = await action(formData);
+        if (result && result.errorMessage) return failed(result.errorMessage);
+        if (result && result.version) baseVersionRef.current = result.version;
+        // 存成功後欄位改跟著最新資料，不再沿用載入時的草稿。
+        setInitialDraft(null);
         return { errorMessage: null, responseId: prevState.responseId + 1, saved: true };
       } catch (error) {
         if (isNextNavigationError(error)) throw error;
-        return {
-          errorMessage: error instanceof Error ? error.message : '儲存失敗，請稍後再試。',
-          responseId: prevState.responseId + 1,
-          saved: false,
-        };
+        // 走到這裡的是網路中斷或系統錯誤，訊息是英文或在正式環境被遮蔽，不拿來顯示。
+        return failed('儲存失敗，請確認網路連線或重新登入後再試。');
       }
     },
     { errorMessage: null, responseId: 0, saved: false }
@@ -124,6 +139,16 @@ export function ActivityForm({
   useEffect(() => {
     hasUnsavedChangesRef.current = Boolean(initialDraft);
   }, [initialDraft]);
+
+  useEffect(() => {
+    // React 在 form action 結束後會重設表單；儲存失敗時擋下來，剛填的內容才不會從畫面消失。
+    const form = formRef.current;
+    const keepInputAfterFailure = (event: Event) => {
+      if (saveFailedRef.current) event.preventDefault();
+    };
+    form?.addEventListener('reset', keepInputAfterFailure);
+    return () => form?.removeEventListener('reset', keepInputAfterFailure);
+  }, []);
 
   useEffect(() => {
     if (formState.responseId === 0 || handledResponseIdRef.current === formState.responseId) return;
@@ -156,6 +181,7 @@ export function ActivityForm({
       recorder,
       participants,
       photos,
+      baseVersion: baseVersionRef.current,
     });
     writeActivityDraft(draftStorageKey, draft, setDraftWarning);
   }, [draftStorageKey, activityDate, activityTime, topic, leader, coLeader, recorder, participants, photos]);
@@ -238,6 +264,7 @@ export function ActivityForm({
         recorder,
         participants,
         photos,
+        baseVersion: baseVersionRef.current,
       });
       clearActivityDraft(draftStorageKey);
     }
@@ -401,7 +428,11 @@ export function ActivityForm({
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
           <div className="flex items-center gap-2">
             <Save className="h-4 w-4" />
-            {initialDraft ? '已載入這台裝置上的活動草稿；編輯內容會持續自動暫存。' : '編輯中的活動紀錄會自動保存在這台裝置，避免跳出或重新整理後遺失。'}
+            {initialDraft && version && initialDraft.values.baseVersion !== version
+              ? '這台裝置的草稿是依較舊的內容填寫，直接儲存會被擋下；請記下要改的內容，再按「清除本機草稿」。'
+              : initialDraft
+                ? '已載入這台裝置上的活動草稿；編輯內容會持續自動暫存。'
+                : '編輯中的活動紀錄會自動保存在這台裝置，避免跳出或重新整理後遺失。'}
           </div>
           <button
             type="button"
@@ -912,33 +943,7 @@ function getDraftValue(draft: ActivityDraft | null, name: string, fallback?: str
 }
 
 function readActivityDraft(storageKey?: string) {
-  if (!storageKey || typeof window === 'undefined') return null;
-
-  try {
-    const raw = window.localStorage.getItem(storageKey);
-    if (!raw) return null;
-
-    const draft = JSON.parse(raw) as Partial<ActivityDraft>;
-    if (draft.version !== 1 || typeof draft.savedAt !== 'number') {
-      window.localStorage.removeItem(storageKey);
-      return null;
-    }
-
-    if (Date.now() - draft.savedAt > ACTIVITY_DRAFT_TTL_MS) {
-      window.localStorage.removeItem(storageKey);
-      return null;
-    }
-
-    return {
-      version: 1,
-      savedAt: draft.savedAt,
-      values: isStringRecord(draft.values) ? draft.values : {},
-      participants: Array.isArray(draft.participants) ? (draft.participants as Participant[]) : [],
-      photos: Array.isArray(draft.photos) ? draft.photos.filter((photo): photo is string => typeof photo === 'string') : [],
-    } satisfies ActivityDraft;
-  } catch {
-    return null;
-  }
+  return readDraft<Participant>(typeof window === 'undefined' ? null : window.localStorage, storageKey);
 }
 
 function writeActivityDraft(
@@ -947,19 +952,10 @@ function writeActivityDraft(
   setWarning?: (message: string | null) => void
 ) {
   if (typeof window === 'undefined') return;
-
-  const nextDraft = { ...draft, savedAt: Date.now() };
-  try {
-    window.localStorage.setItem(storageKey, JSON.stringify(nextDraft));
-    setWarning?.(null);
-  } catch {
-    try {
-      window.localStorage.setItem(storageKey, JSON.stringify({ ...nextDraft, photos: [], values: { ...nextDraft.values, photos: '' } }));
-      setWarning?.('照片資料較大，本機草稿已先保留文字與長者出席資料；照片請盡早儲存。');
-    } catch {
-      setWarning?.('這台裝置的暫存空間不足，請先儲存活動紀錄，避免資料遺失。');
-    }
-  }
+  const result = writeDraft(window.localStorage, storageKey, draft);
+  if (result === 'full') setWarning?.(null);
+  else if (result === 'photos-omitted') setWarning?.('照片資料較大，本機草稿已先保留文字與長者出席資料；照片請盡早儲存。');
+  else setWarning?.('這台裝置的暫存空間不足，請先儲存活動紀錄，避免資料遺失。');
 }
 
 function clearActivityDraft(storageKey: string) {
@@ -978,6 +974,7 @@ function buildActivityDraft(
     recorder: string;
     participants: Participant[];
     photos: string[];
+    baseVersion: string;
   }
 ) {
   const values: Record<string, string> = {};
@@ -994,6 +991,7 @@ function buildActivityDraft(
   values.recorder = overrides.recorder;
   values.participantsJson = JSON.stringify(overrides.participants);
   values.photos = overrides.photos.join('\n');
+  values.baseVersion = overrides.baseVersion;
 
   return {
     version: 1,
@@ -1001,13 +999,10 @@ function buildActivityDraft(
     values,
     participants: overrides.participants,
     photos: overrides.photos,
+    photosOmitted: false,
   } satisfies ActivityDraft;
 }
 
-function isStringRecord(value: unknown): value is Record<string, string> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  return Object.values(value).every((entry) => typeof entry === 'string');
-}
 
 function isNextNavigationError(error: unknown) {
   if (!error || typeof error !== 'object') return false;

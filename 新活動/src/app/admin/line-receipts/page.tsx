@@ -9,8 +9,9 @@ import { resolvePhotoForDisplay } from '@/lib/supabase-storage';
 import { getAllSites } from '@/config/sites';
 import { EXPENSE_CATEGORIES, INCOME_CATEGORIES } from '@/lib/line-receipt-draft';
 import { prisma } from '@/lib/prisma';
-import { getCurrentUser } from '@/lib/session';
+import { requirePageUser } from '@/lib/session';
 import { confirmLineReceiptDraft, ignoreLineReceiptDraft } from './actions';
+import { todayTW } from '@/lib/utils';
 
 const STATUS_LABELS: Record<string, string> = {
   pending: '待確認',
@@ -25,8 +26,8 @@ export default async function AdminLineReceiptsPage({
 }: {
   searchParams: Promise<{ status?: string; page?: string }>;
 }) {
-  const me = await getCurrentUser();
-  if (!me || (me.role !== 'superAdmin' && me.role !== 'financeAdmin')) notFound();
+  const me = await requirePageUser();
+  if (me.role !== 'superAdmin' && me.role !== 'financeAdmin') notFound();
 
   const sp = await searchParams;
   const status = sp.status === 'confirmed' || sp.status === 'ignored' ? sp.status : 'pending';
@@ -50,7 +51,7 @@ export default async function AdminLineReceiptsPage({
       ] as const)
     )
   );
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayTW();
 
   return (
     <div className="safe-area-x mx-auto max-w-6xl py-4 sm:py-6">

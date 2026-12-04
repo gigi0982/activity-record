@@ -8,15 +8,11 @@ import {
   QUICK_AUTO_CREATED_BY,
   QUICK_AUTO_DRIVER_NOTE,
   getQuickParticipantStatus,
+  isAttendedParticipant,
 } from '@/lib/quick-registration';
-
-function getQuarterRange(year: number, q: number) {
-  const startMonth = (q - 1) * 3;
-  return {
-    start: new Date(year, startMonth, 1),
-    end: new Date(year, startMonth + 3, 1),
-  };
-}
+import { namesMissingIntakeDate, serviceCoverage } from '@/lib/elder-closure';
+import { formatDate, getQuarterRange, todayTW } from '@/lib/utils';
+import { requirePageUser } from '@/lib/session';
 
 export default async function QuarterlyPage({
   params,
@@ -25,17 +21,24 @@ export default async function QuarterlyPage({
   params: Promise<{ site: string }>;
   searchParams: Promise<{ year?: string; q?: string }>;
 }) {
+  await requirePageUser();
   const { site: siteId } = await params;
   const sp = await searchParams;
-  const now = new Date();
-  const year = Number(sp.year || now.getFullYear());
-  const q = Number(sp.q || Math.floor(now.getMonth() / 3) + 1);
+  const today = todayTW();
+  const year = Number(sp.year || today.slice(0, 4));
+  const q = Number(sp.q || Math.ceil(Number(today.slice(5, 7)) / 3));
   const { start, end } = getQuarterRange(year, q);
 
-  const [activities, quickFinanceRecords, quickDriverTrips, activeElderCount] = await Promise.all([
+  const [activities, quickFinanceRecords, quickDriverTrips, elders] = await Promise.all([
     prisma.activity.findMany({
       where: { siteId, date: { gte: start, lt: end } },
-      include: { participants: true },
+      select: {
+        topic: true,
+        time: true,
+        participants: {
+          select: { elderId: true, notes: true, focusScore: true, interactionScore: true, attentionScore: true },
+        },
+      },
     }),
     prisma.financeRecord.findMany({
       where: {
@@ -56,16 +59,29 @@ export default async function QuarterlyPage({
       },
       select: { direction: true, fee: true, notes: true },
     }),
-    prisma.elder.count({ where: { siteId, isActive: true } }),
+    // 排除已刪除（停用且無結案日期）的長者；當季名單在下面依收結案日期判斷。
+    prisma.elder.findMany({
+      where: { siteId, OR: [{ isActive: true }, { closureDate: { not: null } }] },
+      select: { id: true, name: true, intakeDate: true, closureDate: true, serviceHistory: true, createdAt: true },
+      orderBy: { name: 'asc' },
+    }),
   ]);
 
   const total = activities.length;
-  const totalParticipants = activities.reduce((s, a) => s + a.participants.length, 0);
-  const uniqueParticipantIds = new Set(
-    activities.flatMap((activity) => activity.participants.map((participant) => participant.elderId))
+  const attendedCounts = new Map(
+    activities.map((activity) => [activity, activity.participants.filter((p) => isAttendedParticipant(p.notes))])
   );
+  const attended = [...attendedCounts.values()].flat();
+  const totalParticipants = attended.length;
   const avgAttendance = total ? totalParticipants / total : 0;
-  const coverageRate = activeElderCount ? (uniqueParticipantIds.size / activeElderCount) * 100 : 0;
+  const quarterStart = formatDate(start);
+  const { rosterCount, rate: coverageRate } = serviceCoverage(
+    elders,
+    quarterStart,
+    formatDate(new Date(end.getTime() - 1)),
+    new Set(attended.map((participant) => participant.elderId))
+  );
+  const missingIntakeNames = namesMissingIntakeDate(elders, quarterStart);
 
   const topicStats = new Map<string, { sessions: number; participants: number }>();
   const timeStats = new Map<string, { sessions: number; participants: number }>();
@@ -78,21 +94,23 @@ export default async function QuarterlyPage({
   let pendingParticipantCount = 0;
 
   for (const a of activities) {
+    const attendedCount = attendedCounts.get(a)?.length ?? 0;
     const topic = topicStats.get(a.topic) || { sessions: 0, participants: 0 };
     topic.sessions += 1;
-    topic.participants += a.participants.length;
+    topic.participants += attendedCount;
     topicStats.set(a.topic, topic);
 
     const timeLabel = a.time || '未填時段';
     const time = timeStats.get(timeLabel) || { sessions: 0, participants: 0 };
     time.sessions += 1;
-    time.participants += a.participants.length;
+    time.participants += attendedCount;
     timeStats.set(timeLabel, time);
 
     for (const p of a.participants) {
       const quickStatus = getQuickParticipantStatus(p.notes);
       if (quickStatus === 'unpaid') unpaidParticipantCount += 1;
       if (quickStatus === 'pending') pendingParticipantCount += 1;
+      if (!isAttendedParticipant(p.notes)) continue;
       if (p.focusScore) {
         scoreStats.focus.total += p.focusScore;
         scoreStats.focus.count += 1;
@@ -167,7 +185,7 @@ export default async function QuarterlyPage({
     { label: '外傭用餐', value: quickSummary.caregiverMeals, suffix: '份', color: 'amber' as const },
     { label: '自費時段', value: quickSummary.selfPaySessions, suffix: '次', color: 'emerald' as const },
     { label: '欠卡', value: unpaidParticipantCount, suffix: '人次', color: 'slate' as const },
-    { label: '暫存', value: pendingParticipantCount, suffix: '人次', color: 'rose' as const },
+    { label: '待確認', value: pendingParticipantCount, suffix: '人次', color: 'rose' as const },
   ];
   const maxServiceValue = Math.max(1, ...serviceRows.map((row) => row.value));
   const maxTopicParticipants = Math.max(1, ...topTopics.map(([, value]) => value.participants));
@@ -175,7 +193,7 @@ export default async function QuarterlyPage({
   const planningNotes = buildPlanningNotes({
     total,
     avgAttendance,
-    activeElderCount,
+    rosterCount,
     coverageRate,
     topTopic: topTopics[0]?.[0],
     avgFocusValue,
@@ -246,14 +264,23 @@ export default async function QuarterlyPage({
         <Stat label="活動場次" value={total} />
         <Stat label="參與人次" value={totalParticipants} />
         <Stat label="平均報到" value={avgAttendance ? `${avgAttendance.toFixed(1)} 人/場` : '—'} />
-        <Stat label="涵蓋率" value={activeElderCount ? `${coverageRate.toFixed(0)}%` : '—'} />
+        <Stat label="涵蓋率" value={rosterCount ? `${coverageRate.toFixed(0)}%` : '—'} />
       </div>
+
+      <p className="-mt-2 mb-3 text-xs text-gray-500">
+        涵蓋率以本季服務名單 {rosterCount} 人為分母（依收案／結案日期計算）。
+      </p>
+      {missingIntakeNames.length > 0 && (
+        <p className="-mt-2 mb-3 text-xs text-amber-700">
+          {missingIntakeNames.length} 位未填收案日期，暫以建檔日期判斷：{missingIntakeNames.join('、')}
+        </p>
+      )}
 
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
         <Stat label="平均專注力" value={avgFocus} />
         <Stat label="平均人際互動" value={avgInteraction} />
         <Stat label="長者/外傭搭車" value={`${elderTripCount}/${caregiverTripCount} 趟`} />
-        <Stat label="欠卡/暫存" value={`${unpaidParticipantCount}/${pendingParticipantCount} 人次`} />
+        <Stat label="欠卡/待確認" value={`${unpaidParticipantCount}/${pendingParticipantCount} 人次`} />
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mb-4">
@@ -444,7 +471,7 @@ function ChartBar({
 function buildPlanningNotes({
   total,
   avgAttendance,
-  activeElderCount,
+  rosterCount,
   coverageRate,
   topTopic,
   avgFocusValue,
@@ -458,7 +485,7 @@ function buildPlanningNotes({
 }: {
   total: number;
   avgAttendance: number;
-  activeElderCount: number;
+  rosterCount: number;
   coverageRate: number;
   topTopic?: string;
   avgFocusValue: number | null;
@@ -478,13 +505,13 @@ function buildPlanningNotes({
   if (topTopic) {
     notes.push(`延續高參與主題「${topTopic}」，並安排相近但難度分層的活動以維持參與動機。`);
   }
-  if (activeElderCount > 0 && coverageRate < 70) {
+  if (rosterCount > 0 && coverageRate < 70) {
     notes.push(`本季涵蓋率 ${coverageRate.toFixed(0)}%，下季可針對低出席長者安排提醒、交通或家屬溝通。`);
   } else {
     notes.push('本季長者涵蓋率穩定，下季可用主題輪替避免單一活動類型疲乏。');
   }
-  if (avgAttendance > 0 && activeElderCount > 0 && avgAttendance < activeElderCount * 0.5) {
-    notes.push('平均每場報到未達 active 名單半數，建議檢討時段、交通安排與活動吸引力。');
+  if (avgAttendance > 0 && rosterCount > 0 && avgAttendance < rosterCount * 0.5) {
+    notes.push('平均每場報到未達本季服務名單半數，建議檢討時段、交通安排與活動吸引力。');
   }
 
   const lowestScore = [
@@ -506,7 +533,7 @@ function buildPlanningNotes({
     notes.push(`自費時段 ${selfPaySessions} 次，下季可比對主題參與度與收費接受度。`);
   }
   if (unpaidParticipantCount > 0 || pendingParticipantCount > 0) {
-    notes.push(`欠卡 ${unpaidParticipantCount} 人次、暫存 ${pendingParticipantCount} 人次，建議於季末前完成資料確認。`);
+    notes.push(`欠卡 ${unpaidParticipantCount} 人次、待確認 ${pendingParticipantCount} 人次（不計出席），建議於季末前完成資料確認。`);
   }
 
   return notes.slice(0, 5);

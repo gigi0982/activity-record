@@ -5,9 +5,12 @@ import { getCareVisitReminder, normalizeCareVisitRecords } from '@/lib/elder-car
 import { SubmitButton } from '@/components/SubmitButton';
 import { Pagination } from '@/components/Pagination';
 import { normalizePage, paginateItems } from '@/lib/pagination';
+import { returnFormError } from '@/lib/form-error';
 import { updateElderCareVisits } from '../actions';
 import { CareVisitFields } from '../ElderCareFields';
+import { ElderFormWrapper } from '../ElderFormWrapper';
 import { ElderTrackingPageShell, EmptyTrackingState } from '../ElderTrackingSummary';
+import { requirePageUser } from '@/lib/session';
 
 export default async function ElderCareVisitsPage({
   params,
@@ -16,8 +19,15 @@ export default async function ElderCareVisitsPage({
   params: Promise<{ site: string }>;
   searchParams: Promise<{ page?: string }>;
 }) {
+  await requirePageUser();
   const { site: siteId } = await params;
   const requestedPage = normalizePage((await searchParams).page);
+
+  async function saveCareVisits(elderId: string, formData: FormData) {
+    'use server';
+    return returnFormError(() => updateElderCareVisits(siteId, elderId, formData));
+  }
+
   const elders = await prisma.elder.findMany({
     where: { siteId, isActive: true },
     select: {
@@ -47,75 +57,73 @@ export default async function ElderCareVisitsPage({
         isOverdue: reminder.isOverdue,
         name: elder.name,
         element: (
-          <form
-            key={elder.id}
-            action={updateElderCareVisits.bind(null, siteId, elder.id)}
-            className="rounded-xl border border-gray-100 bg-white p-4 shadow-sm"
-          >
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <div className="text-base font-semibold text-gray-800">{elder.name}</div>
-                <div className="mt-1 text-xs text-gray-500">
-                  {elder.caseNumber ? `個案編號 ${elder.caseNumber}` : '尚未設定個案編號'}
+          <div key={elder.id} className="rounded-xl border border-gray-100 bg-white p-4 shadow-sm">
+            <ElderFormWrapper action={saveCareVisits.bind(null, elder.id)} resetOnSave>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <div className="text-base font-semibold text-gray-800">{elder.name}</div>
+                  <div className="mt-1 text-xs text-gray-500">
+                    {elder.caseNumber ? `個案編號 ${elder.caseNumber}` : '尚未設定個案編號'}
+                  </div>
+                </div>
+                <Link
+                  href={`/${siteId}/elders/${elder.id}`}
+                  className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-100"
+                >
+                  查看長者資料
+                </Link>
+              </div>
+
+              <div className="mt-3 flex flex-wrap gap-2">
+                <span
+                  className={`rounded-full border px-2.5 py-1 text-xs font-medium ${
+                    elder.isLivingAlone
+                      ? 'border-amber-200 bg-amber-50 text-amber-700'
+                      : 'border-sky-200 bg-sky-50 text-sky-700'
+                  }`}
+                >
+                  {elder.isLivingAlone ? '獨居長者，每月提醒' : '一般個案，每三個月提醒'}
+                </span>
+                <span
+                  className={`rounded-full border px-2.5 py-1 text-xs font-medium ${
+                    reminder.isOverdue
+                      ? 'border-red-200 bg-red-50 text-red-700'
+                      : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                  }`}
+                >
+                  {reminder.statusLabel}
+                </span>
+              </div>
+
+              <div className="mt-3 grid gap-3 rounded-lg bg-gray-50 px-3 py-3 text-sm text-gray-600 md:grid-cols-3">
+                <div>
+                  <div className="text-xs font-medium text-gray-500">最近訪視</div>
+                  <div className="mt-1 font-medium text-gray-800">{latestRecord?.visitedAt || '尚未填寫'}</div>
+                </div>
+                <div>
+                  <div className="text-xs font-medium text-gray-500">下次應填</div>
+                  <div className="mt-1 font-medium text-gray-800">{reminder.nextDueDate}</div>
+                </div>
+                <div>
+                  <div className="text-xs font-medium text-gray-500">提醒頻率</div>
+                  <div className="mt-1 font-medium text-gray-800">{reminder.intervalLabel}</div>
                 </div>
               </div>
-              <Link
-                href={`/${siteId}/elders/${elder.id}`}
-                className="rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-100"
-              >
-                查看長者資料
-              </Link>
-            </div>
 
-            <div className="mt-3 flex flex-wrap gap-2">
-              <span
-                className={`rounded-full border px-2.5 py-1 text-xs font-medium ${
-                  elder.isLivingAlone
-                    ? 'border-amber-200 bg-amber-50 text-amber-700'
-                    : 'border-sky-200 bg-sky-50 text-sky-700'
-                }`}
-              >
-                {elder.isLivingAlone ? '獨居長者，每月提醒' : '一般個案，每三個月提醒'}
-              </span>
-              <span
-                className={`rounded-full border px-2.5 py-1 text-xs font-medium ${
-                  reminder.isOverdue
-                    ? 'border-red-200 bg-red-50 text-red-700'
-                    : 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                }`}
-              >
-                {reminder.statusLabel}
-              </span>
-            </div>
-
-            <div className="mt-3 grid gap-3 rounded-lg bg-gray-50 px-3 py-3 text-sm text-gray-600 md:grid-cols-3">
-              <div>
-                <div className="text-xs font-medium text-gray-500">最近訪視</div>
-                <div className="mt-1 font-medium text-gray-800">{latestRecord?.visitedAt || '尚未填寫'}</div>
+              <div className="mt-4">
+                <CareVisitFields initialCareVisitRecords={records} />
               </div>
-              <div>
-                <div className="text-xs font-medium text-gray-500">下次應填</div>
-                <div className="mt-1 font-medium text-gray-800">{reminder.nextDueDate}</div>
-              </div>
-              <div>
-                <div className="text-xs font-medium text-gray-500">提醒頻率</div>
-                <div className="mt-1 font-medium text-gray-800">{reminder.intervalLabel}</div>
-              </div>
-            </div>
 
-            <div className="mt-4">
-              <CareVisitFields initialCareVisitRecords={records} />
-            </div>
-
-            <div className="mt-4">
-              <SubmitButton
-                pendingText="儲存中…"
-                className="w-full rounded-lg bg-emerald-600 px-4 py-3 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
-              >
-                儲存關懷訪視紀錄
-              </SubmitButton>
-            </div>
-          </form>
+              <div className="mt-4">
+                <SubmitButton
+                  pendingText="儲存中…"
+                  className="w-full rounded-lg bg-emerald-600 px-4 py-3 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+                >
+                  儲存關懷訪視紀錄
+                </SubmitButton>
+              </div>
+            </ElderFormWrapper>
+          </div>
         ),
       };
     })

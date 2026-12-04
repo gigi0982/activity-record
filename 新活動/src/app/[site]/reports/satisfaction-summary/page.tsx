@@ -3,6 +3,9 @@ import { AlertTriangle, CheckCircle, TrendingUp, Users } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
 import { BackLink } from '@/components/BackLink';
 import { normalizeSatisfactionSurveyRecords } from '@/lib/elder-care';
+import { namesMissingIntakeDate, wasServedBetween } from '@/lib/elder-closure';
+import { requirePageUser } from '@/lib/session';
+import { todayTW } from '@/lib/utils';
 
 const TARGET_RATE = 0.85; // 85% 參與率目標
 
@@ -19,9 +22,9 @@ function getHalfYearRange(year: number, half: 1 | 2) {
 }
 
 function getCurrentHalf(): { year: number; half: 1 | 2 } {
-  const now = new Date();
-  const year = now.getFullYear();
-  const half = now.getMonth() < 6 ? 1 : 2;
+  const today = todayTW();
+  const year = Number(today.slice(0, 4));
+  const half = Number(today.slice(5, 7)) <= 6 ? 1 : 2;
   return { year, half: half as 1 | 2 };
 }
 
@@ -114,6 +117,7 @@ export default async function SatisfactionSummaryPage({
   params: Promise<{ site: string }>;
   searchParams: Promise<{ year?: string; half?: string }>;
 }) {
+  await requirePageUser();
   const { site: siteId } = await params;
   const sp = await searchParams;
 
@@ -131,41 +135,58 @@ export default async function SatisfactionSummaryPage({
     if (ph === 1) { ph = 2; py -= 1; } else { ph = 1; }
   }
 
+  // 含結案者；只排除已刪除（isActive=false 且無結案日期）的資料。
   const elders = await prisma.elder.findMany({
-    where: { siteId, isActive: true },
-    select: { id: true, name: true, caseNumber: true, satisfactionSurveys: true },
+    where: { siteId, OR: [{ isActive: true }, { closureDate: { not: null } }] },
+    select: {
+      id: true,
+      name: true,
+      caseNumber: true,
+      satisfactionSurveys: true,
+      intakeDate: true,
+      closureDate: true,
+      serviceHistory: true,
+      createdAt: true,
+    },
     orderBy: { name: 'asc' },
   });
+  const surveyed = elders.map((elder) => ({ elder, records: normalizeSatisfactionSurveyRecords(elder.satisfactionSurveys) }));
 
   type ElderResult = {
     id: string;
     name: string;
     caseNumber: string | null;
+    isClosed: boolean;
     responded: boolean;
     score: number | null;
     note: string;
     surveyedAt: string | null;
   };
 
-  const results: ElderResult[] = elders.map((elder) => {
-    const records = normalizeSatisfactionSurveyRecords(elder.satisfactionSurveys);
-    // 找本期內最新一筆
-    const periodRecord = records.find(
-      (r) => r.surveyedAt >= period.start && r.surveyedAt <= period.end
-    );
-    return {
-      id: elder.id,
-      name: elder.name,
-      caseNumber: elder.caseNumber,
-      responded: !!periodRecord,
-      score: periodRecord?.score ?? null,
-      note: periodRecord?.note ?? '',
-      surveyedAt: periodRecord?.surveyedAt ?? null,
-    };
-  });
+  // 當期服務名單：該期在案者，加上該期留有問卷者（例如收案日期晚於實際開始參加）。
+  function periodResults({ start, end }: { start: string; end: string }): ElderResult[] {
+    return surveyed.flatMap(({ elder, records }) => {
+      // 找期內最新一筆
+      const record = records.find((r) => r.surveyedAt >= start && r.surveyedAt <= end);
+      if (!record && !wasServedBetween(elder, start, end)) return [];
+      return [{
+        id: elder.id,
+        name: elder.name,
+        caseNumber: elder.caseNumber,
+        isClosed: Boolean(elder.closureDate),
+        responded: !!record,
+        score: record?.score ?? null,
+        note: record?.note ?? '',
+        surveyedAt: record?.surveyedAt ?? null,
+      }];
+    });
+  }
+
+  const results = periodResults(period);
+  const missingIntakeNames = namesMissingIntakeDate(elders, period.start);
 
   const respondedCount = results.filter((r) => r.responded).length;
-  const totalElders = elders.length;
+  const totalElders = results.length;
   const participationRate = totalElders > 0 ? respondedCount / totalElders : 0;
   const targetCount = Math.ceil(totalElders * TARGET_RATE);
   const scores = results.filter((r) => r.score !== null).map((r) => r.score as number);
@@ -184,19 +205,11 @@ export default async function SatisfactionSummaryPage({
 
   // 歷史半年期資料（4期）for 趨勢
   const historyPeriods = periodOptions.map(({ year: py, half: ph, label }) => {
-    const p = getHalfYearRange(py, ph);
-    const cnt = elders.filter((e) => {
-      const recs = normalizeSatisfactionSurveyRecords(e.satisfactionSurveys);
-      return recs.some((r) => r.surveyedAt >= p.start && r.surveyedAt <= p.end);
-    }).length;
-    const rate = totalElders > 0 ? cnt / totalElders : 0;
-    const sc = elders.flatMap((e) => {
-      const recs = normalizeSatisfactionSurveyRecords(e.satisfactionSurveys);
-      const rec = recs.find((r) => r.surveyedAt >= p.start && r.surveyedAt <= p.end);
-      return rec ? [rec.score] : [];
-    });
+    const rows = periodResults(getHalfYearRange(py, ph));
+    const sc = rows.flatMap((r) => (r.score !== null ? [r.score] : []));
+    const rate = rows.length > 0 ? sc.length / rows.length : 0;
     const avg = sc.length > 0 ? sc.reduce((a, b) => a + b, 0) / sc.length : null;
-    return { label, year: py, half: ph, count: cnt, rate, avg };
+    return { label, year: py, half: ph, count: sc.length, rate, avg };
   });
 
   return (
@@ -209,7 +222,12 @@ export default async function SatisfactionSummaryPage({
             <TrendingUp className="w-5 h-5 text-fuchsia-600" />
             滿意度調查半年報
           </h1>
-          <p className="text-sm text-gray-500 mt-0.5">目標：每期參與率需達 85% 以上</p>
+          <p className="text-sm text-gray-500 mt-0.5">目標：每期參與率需達 85% 以上（名單依各期收案／結案日期計算）</p>
+          {missingIntakeNames.length > 0 && (
+            <p className="text-xs text-amber-700 mt-1">
+              {missingIntakeNames.length} 位未填收案日期，暫以建檔日期判斷：{missingIntakeNames.join('、')}
+            </p>
+          )}
         </div>
         {/* 期別切換 */}
         <div className="flex flex-wrap gap-2">
@@ -379,6 +397,7 @@ export default async function SatisfactionSummaryPage({
                 >
                   {r.name}
                   {r.caseNumber ? ` (${r.caseNumber})` : ''}
+                  {r.isClosed ? '・已結案' : ''}
                 </Link>
               ))}
           </div>

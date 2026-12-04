@@ -7,7 +7,9 @@ import { InterestFields } from '../InterestFields';
 import { SignedDocumentsField } from '../SignedDocumentsField';
 import { ElderFormSection, ElderFormTabs } from '../ElderFormSections';
 import { ElderFormWrapper } from '../ElderFormWrapper';
+import { returnFormError } from '@/lib/form-error';
 import { createElder } from '../actions';
+import { requirePageUser } from '@/lib/session';
 
 const NEW_ELDER_NAV_ITEMS = [
   { id: 'basic-info', label: '個案主檔' },
@@ -18,11 +20,12 @@ const NEW_ELDER_NAV_ITEMS = [
 ];
 
 export default async function NewElderPage({ params }: { params: Promise<{ site: string }> }) {
+  await requirePageUser();
   const { site: siteId } = await params;
 
   async function action(formData: FormData) {
     'use server';
-    await createElder(siteId, formData);
+    return returnFormError(() => createElder(siteId, formData));
   }
 
   return (

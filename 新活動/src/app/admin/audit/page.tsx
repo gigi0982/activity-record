@@ -5,15 +5,15 @@ import { getAllSites } from '@/config/sites';
 import { BackLink } from '@/components/BackLink';
 import { formatAuditMetadataPreview, normalizeAuditFilters, AUDIT_SEVERITIES } from '@/lib/audit-view';
 import { prisma } from '@/lib/prisma';
-import { getCurrentUser } from '@/lib/session';
+import { requirePageUser } from '@/lib/session';
 
 export default async function AdminAuditPage({
   searchParams,
 }: {
   searchParams: Promise<{ siteId?: string; severity?: string }>;
 }) {
-  const me = await getCurrentUser();
-  if (!me || (me.role !== 'superAdmin' && me.role !== 'financeAdmin')) notFound();
+  const me = await requirePageUser();
+  if (me.role !== 'superAdmin' && me.role !== 'financeAdmin') notFound();
 
   const sp = await searchParams;
   const sites = getAllSites();

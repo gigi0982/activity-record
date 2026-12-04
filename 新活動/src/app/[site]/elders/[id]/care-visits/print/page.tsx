@@ -7,7 +7,8 @@ import { canAccessSite } from '@/lib/auth';
 import { formatDateInput } from '@/lib/date-utils';
 import { getCareVisitReminder, normalizeCareVisitRecords, type CareVisitRecord } from '@/lib/elder-care';
 import { prisma } from '@/lib/prisma';
-import { requireUser } from '@/lib/session';
+import { requirePageUser } from '@/lib/session';
+import { todayTW } from '@/lib/utils';
 
 const MONTH_OPTIONS = [
   { value: '', label: '全年' },
@@ -26,7 +27,7 @@ const MONTH_OPTIONS = [
 ];
 
 function defaultRocYear() {
-  return new Date().getFullYear() - 1911;
+  return Number(todayTW().slice(0, 4)) - 1911;
 }
 
 function parseRocYear(value: string | undefined) {
@@ -76,7 +77,7 @@ export default async function ElderCareVisitPrintPage({
   params: Promise<{ site: string; id: string }>;
   searchParams: Promise<{ year?: string; month?: string; includeDeleted?: string }>;
 }) {
-  const [{ site: siteId, id: elderId }, sp, currentUser] = await Promise.all([params, searchParams, requireUser()]);
+  const [{ site: siteId, id: elderId }, sp, currentUser] = await Promise.all([params, searchParams, requirePageUser()]);
   if (!canAccessSite(currentUser, siteId)) throw new Error('FORBIDDEN');
 
   const site = getSiteConfig(siteId);

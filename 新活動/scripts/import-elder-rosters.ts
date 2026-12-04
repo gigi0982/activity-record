@@ -3,7 +3,7 @@ import path from 'node:path';
 import { Prisma, PrismaClient } from '@prisma/client';
 import readXlsxFile from 'read-excel-file/node';
 import { SITES } from '../src/config/sites';
-import { parseElderSheets, resolveElderMatch, type ElderImportRow } from '../src/lib/elder-import';
+import { applyElderImport, parseElderSheets, reviewElderImport } from '../src/lib/elder-import';
 
 type SiteImportTarget = {
   siteId: keyof typeof SITES;
@@ -11,7 +11,6 @@ type SiteImportTarget = {
 };
 
 const prisma = new PrismaClient();
-type ExistingElder = Awaited<ReturnType<typeof prisma.elder.findFirst>>;
 
 const TARGETS: SiteImportTarget[] = [
   { siteId: 'jiaoxi', keywords: ['礁溪'] },
@@ -25,12 +24,14 @@ function parseArgs() {
     dir: process.env.ELDER_ROSTER_DIR || path.resolve(process.cwd(), '..'),
     dryRun: false,
     allowMissing: false,
+    allowReopen: false,
   };
 
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
     if (arg === '--dry-run') options.dryRun = true;
     if (arg === '--allow-missing') options.allowMissing = true;
+    if (arg === '--allow-reopen') options.allowReopen = true;
     if (arg === '--dir') {
       const value = args[index + 1];
       if (!value) throw new Error('--dir 需要指定資料夾路徑');
@@ -40,21 +41,6 @@ function parseArgs() {
   }
 
   return options;
-}
-
-function toDate(value: string | null) {
-  return value ? new Date(`${value}T00:00:00.000Z`) : null;
-}
-
-function mergeUnique(current: string[], incoming: string[]) {
-  return Array.from(new Set([...current, ...incoming].map((item) => item.trim()).filter(Boolean)));
-}
-
-function mergeNotes(current: string | null, incoming: string | null) {
-  if (!incoming) return current;
-  if (!current) return incoming;
-  if (current.includes(incoming)) return current;
-  return `${current}\n\n匯入補充：\n${incoming}`;
 }
 
 async function listWorkbookFiles(dir: string) {
@@ -75,95 +61,51 @@ function findWorkbookForSite(files: string[], target: SiteImportTarget) {
   })[0];
 }
 
-// 撈出所有可能的同名/同編號長者，交由 resolveElderMatch 決定；
-// 不用 findFirst，避免同名時默默更新到錯的人身上。
-async function findElderCandidates(siteId: string, row: ElderImportRow) {
-  return prisma.elder.findMany({
-    where: {
-      siteId,
-      OR: [...(row.caseNumber ? [{ caseNumber: row.caseNumber }] : []), { name: row.name }],
-    },
-  });
-}
-
-async function importRow(siteId: string, row: ElderImportRow, existing: ExistingElder) {
-  if (existing) {
-    await prisma.elder.update({
-      where: { id: existing.id },
-      data: {
-        caseNumber: row.caseNumber || existing.caseNumber,
-        intakeDate: toDate(row.intakeDate) || existing.intakeDate,
-        closureDate: toDate(row.closureDate),
-        closureReason: row.closureReason || null,
-        birthDate: toDate(row.birthDate) || existing.birthDate,
-        cmsLevel: row.cmsLevel || existing.cmsLevel,
-        cdrLevel: row.cdrLevel || existing.cdrLevel,
-        caseSource: row.caseSource || existing.caseSource,
-        followUpHospital: row.followUpHospital || existing.followUpHospital,
-        dynamicInterests: mergeUnique(existing.dynamicInterests, row.dynamicInterests),
-        staticInterests: mergeUnique(existing.staticInterests, row.staticInterests),
-        notes: mergeNotes(existing.notes, row.notes),
-        isActive: !row.closureDate,
-      },
-    });
-    return 'update' as const;
-  }
-
-  await prisma.elder.create({
-    data: {
-      siteId,
-      name: row.name,
-      caseNumber: row.caseNumber,
-      intakeDate: toDate(row.intakeDate),
-      closureDate: toDate(row.closureDate),
-      closureReason: row.closureReason,
-      birthDate: toDate(row.birthDate),
-      cmsLevel: row.cmsLevel,
-      cdrLevel: row.cdrLevel,
-      caseSource: row.caseSource,
-      followUpHospital: row.followUpHospital,
-      dynamicInterests: row.dynamicInterests,
-      staticInterests: row.staticInterests,
-      notes: row.notes,
-      isActive: !row.closureDate,
-      emergencyContact: Prisma.JsonNull,
-    },
-  });
-  return 'create' as const;
-}
-
-async function importSiteWorkbook(siteId: string, filePath: string, dryRun: boolean) {
+async function importSiteWorkbook(siteId: string, filePath: string, options: { dryRun: boolean; allowReopen: boolean }) {
   const sheets = await readXlsxFile(filePath);
   const parsed = parseElderSheets(sheets, siteId);
+  // 比對、日期錯誤、返案與結案原因的規則都和網頁匯入共用。
+  const elders = await prisma.elder.findMany({ where: { siteId } });
+  const review = reviewElderImport(parsed.rows, elders, !options.allowReopen);
+  const label = (index: number) => {
+    const row = parsed.rows[index];
+    return `${row.name}${row.caseNumber ? `（${row.caseNumber}）` : ''}`;
+  };
+  // 命令列沒有確認畫面：會讓結案或停用長者返案的列，要加 --allow-reopen 才寫入。
+  const held = new Set(options.allowReopen ? [] : review.flatMap((item, index) => (item.reopen ? [index] : [])));
+  const notes: string[] = [];
   let create = 0;
   let update = 0;
-  const ambiguous: string[] = [];
+  let skip = 0;
 
-  for (const row of parsed.rows) {
-    const candidates = await findElderCandidates(siteId, row);
-    const resolution = resolveElderMatch(row, candidates);
-
-    if (resolution.kind === 'ambiguous') {
-      ambiguous.push(`${row.name}${row.caseNumber ? `（${row.caseNumber}）` : ''}`);
-      continue;
+  review.forEach(({ resolution, reopen }, index) => {
+    if (resolution.kind === 'invalid') notes.push(`略過 ${label(index)}：${parsed.rows[index].rowError}`);
+    else if (resolution.kind === 'ambiguous') {
+      notes.push(`略過 ${label(index)}：${resolution.reason ?? '無法唯一辨識（同名，或個案編號與姓名指向不同人）'}，請核對清冊的姓名、個案編號與出生日期`);
+    } else if (held.has(index)) notes.push(`略過 ${label(index)}：${reopen}（確定要返案請加 --allow-reopen）`);
+    else {
+      if (reopen) notes.push(`返案 ${label(index)}：${reopen}`);
+      if (resolution.kind === 'create') create += 1;
+      else update += 1;
+      return;
     }
+    skip += 1;
+  });
 
-    const existing =
-      resolution.kind === 'update'
-        ? candidates.find((candidate) => candidate.id === resolution.elderId) ?? null
-        : null;
-    if (existing) {
-      update += 1;
-    } else {
-      create += 1;
-    }
-
-    if (!dryRun) {
-      await importRow(siteId, row, existing);
-    }
+  if (!options.dryRun) {
+    await applyElderImport(
+      parsed.rows,
+      elders,
+      {
+        create: (name, data) =>
+          prisma.elder.create({ data: { ...data, siteId, name, emergencyContact: Prisma.JsonNull } }),
+        update: (id, data) => prisma.elder.update({ where: { id }, data }),
+      },
+      held
+    );
   }
 
-  return { sheetName: parsed.sheetName, total: parsed.rows.length, create, update, ambiguous };
+  return { sheetName: parsed.sheetName, total: parsed.rows.length, create, update, skip, notes };
 }
 
 async function main() {
@@ -184,16 +126,11 @@ async function main() {
     }
 
     const filePath = path.join(options.dir, file);
-    const result = await importSiteWorkbook(target.siteId, filePath, options.dryRun);
+    const result = await importSiteWorkbook(target.siteId, filePath, options);
     console.log(
-      `✓ ${site.name}：${file} / ${result.sheetName}，共 ${result.total} 筆，新增 ${result.create} 筆、更新 ${result.update} 筆`
+      `✓ ${site.name}：${file} / ${result.sheetName}，共 ${result.total} 筆，新增 ${result.create} 筆、更新 ${result.update} 筆、略過 ${result.skip} 筆`
     );
-    if (result.ambiguous.length > 0) {
-      console.warn(
-        `  ⚠️  ${result.ambiguous.length} 筆同名且無法唯一辨識，已略過未寫入：${result.ambiguous.join('、')}`
-      );
-      console.warn('     請於清冊補上個案編號或出生日期後重新匯入，避免更新到同名的另一位長者。');
-    }
+    for (const note of result.notes) console.log(`  ⚠️  ${note}`);
   }
 
   if (missing > 0 && !options.allowMissing) {

@@ -3,8 +3,10 @@ import { prisma } from '@/lib/prisma';
 import { BackLink } from '@/components/BackLink';
 import { todayTW } from '@/lib/utils';
 import { createMeeting, deleteMeeting } from './actions';
+import { requirePageUser } from '@/lib/session';
 
 export default async function MeetingsPage({ params }: { params: Promise<{ site: string }> }) {
+  await requirePageUser();
   const { site: siteId } = await params;
   const meetings = await prisma.meeting.findMany({
     where: { siteId },

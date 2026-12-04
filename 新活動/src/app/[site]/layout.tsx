@@ -23,7 +23,7 @@ export default async function SiteLayout({
   const noticeBundle = await getVisibleSiteNoticeBundle(site, user.id);
 
   return (
-    <div className="min-h-dvh bg-gray-50">
+    <div className="min-h-dvh bg-gray-50 print:bg-white">
       <SiteNav siteId={site} siteName={siteConfig.name} siteColor={siteConfig.color} userName={user.name} />
       <LoginNoticeDialog siteId={site} items={noticeBundle.popupItems} />
       <main className="safe-area-bottom pb-20">{children}</main>

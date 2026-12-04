@@ -3,8 +3,9 @@ import { describe, it } from 'node:test';
 import {
   calculateCashFlowBalance,
   calculateClosingCashBalance,
-  getPreviousMonthKey,
+  matchesCashSnapshot,
   summarizeCashBalance,
+  summarizeCashMonth,
 } from './cash-balance';
 
 describe('cash balance carryover', () => {
@@ -23,9 +24,31 @@ describe('cash balance carryover', () => {
     assert.equal(closingBalance, 1200);
   });
 
-  it('moves month keys back one month', () => {
-    assert.equal(getPreviousMonthKey('2026-01'), '2025-12');
-    assert.equal(getPreviousMonthKey('2026-07'), '2026-06');
+  it('carries backdated entries forward even after the prior month was saved', () => {
+    const records: Array<{ type: 'income' | 'expense'; amount: number; date: Date }> = [
+      { type: 'income', amount: 1000, date: new Date('2026-11-01') },
+    ];
+    const savedNovember = summarizeCashMonth(records, '2026-11');
+    records.push(
+      { type: 'expense', amount: 200, date: new Date('2026-11-30') },
+      { type: 'expense', amount: 100, date: new Date('2026-12-01') }
+    );
+
+    assert.deepEqual(summarizeCashMonth(records, '2026-12'), {
+      openingBalance: 800,
+      incomeTotal: 0,
+      expenseTotal: 100,
+      closingBalance: 700,
+    });
+    assert.equal(matchesCashSnapshot(savedNovember, summarizeCashMonth(records, '2026-11')), false);
+  });
+
+  it('matches a stored snapshot despite floating point sums', () => {
+    const live = summarizeCashBalance(0.1, [{ type: 'income', amount: 0.2 }]);
+    assert.equal(
+      matchesCashSnapshot({ openingBalance: '0.10', incomeTotal: '0.20', expenseTotal: '0', closingBalance: '0.30' }, live),
+      true
+    );
   });
 
   it('summarizes income and expense totals', () => {

@@ -4,6 +4,8 @@ import { redirect } from 'next/navigation';
 import { revalidatePath } from 'next/cache';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
+import { BILLING_TX } from '@/lib/billing-lock';
+import { assertCaseNumberAvailable, lockElderRegistry } from '@/lib/elder-case-number';
 import { requireUser } from '@/lib/session';
 import {
   ELDER_DOCUMENT_BUCKET,
@@ -15,16 +17,21 @@ import {
 } from '@/lib/supabase-storage';
 import { canAccessSite } from '@/lib/auth';
 import { parseWelfareStatus } from '@/lib/transport-billing';
-import { buildClosureReason } from '@/lib/elder-closure';
+import { archiveClosureRecord, buildClosureReason, archiveServicePeriod } from '@/lib/elder-closure';
+import { ELDER_MASTER_STALE_MESSAGE, elderMasterVersion } from '@/lib/elder-master';
 import { parseInterestValues } from '@/lib/elder-interests';
-import { parseDateInput } from '@/lib/date-utils';
+import { formatDateInput, parseDateInput } from '@/lib/date-utils';
 import { SITE_ASSESSMENT_OPTIONS, type SiteAssessmentGrade } from '@/lib/elder-support';
 import {
   latestCdrLevel,
+  masterScoreAfterSave,
   latestSiteAssessment,
   parseAssessmentHistoryFormData,
 } from '@/lib/elder-assessment-form';
 import {
+  recordContent,
+  shouldWriteRecord,
+  submittedDate,
   normalizeCaregiverBurdenScaleRecords,
   normalizeCareVisitRecords,
   normalizeSatisfactionSurveyRecords,
@@ -33,6 +40,15 @@ import {
   type SatisfactionSurveyRecord,
 } from '@/lib/elder-care';
 import { writeAuditLog } from '@/lib/audit-log';
+import {
+  canonCertificate,
+  canonNpiq,
+  planHistorySync,
+  type CertificateValue,
+  type NpiqValue,
+  type SubmittedHistoryRow,
+} from '@/lib/elder-history-sync';
+import { parseAssessmentSection, type AssessmentSectionName } from './assessment-sections';
 import {
   normalizeAdlAssessmentRecords,
   normalizeCdrAssessmentRecords,
@@ -214,12 +230,70 @@ function parseDiagnosisCertificates(formData: FormData) {
   return rows.sort((a, b) => b.documentDate.getTime() - a.documentDate.getTime());
 }
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const HISTORY_FORM_STALE = 'NPI／診斷書欄位不完整（可能是舊版畫面），請按「清除本機草稿」重新載入後再儲存。';
+
+function readHistoryRowMeta(formData: FormData, prefix: 'npiq' | 'certificate', rowCount: number) {
+  const rowIds = formData.getAll(`${prefix}RowId`).map((value) => String(value || '').trim());
+  const bases = formData.getAll(`${prefix}Base`).map((value) => String(value || ''));
+  const removed = formData.getAll(`${prefix}Removed`).map((value) => String(value || ''));
+  if (rowIds.length !== rowCount || bases.length !== rowCount || removed.length !== rowCount) {
+    throw new Error(HISTORY_FORM_STALE);
+  }
+  if (rowIds.some((id) => id && !UUID_PATTERN.test(id))) throw new Error(HISTORY_FORM_STALE);
+  return rowIds.map((rowId, index) => ({ rowId, base: bases[index], removed: removed[index] === '1' }));
+}
+
+function parseNpiqRows(formData: FormData): SubmittedHistoryRow<NpiqValue>[] {
+  const dates = getFormValueList(formData, 'npiqDate');
+  const scores = getFormValueList(formData, 'npiqScore');
+  const notes = getFormValueList(formData, 'npiqNote');
+  if (scores.length !== dates.length || notes.length !== dates.length) throw new Error(HISTORY_FORM_STALE);
+  const meta = readHistoryRowMeta(formData, 'npiq', dates.length);
+
+  return dates.map((date, index) => {
+    const { rowId, base, removed } = meta[index];
+    // 已標記刪除，或把既有的一列清空，都是「刪掉這一筆」。
+    if (removed || (!date && !scores[index] && !notes[index])) return { rowId, base, remove: true, value: null };
+
+    const assessedAt = parseDateInput(date, `NPI 第 ${index + 1} 筆日期`);
+    if (!assessedAt) throw new Error(`NPI 第 ${index + 1} 筆日期為必填`);
+    if (!scores[index]) throw new Error(`NPI 第 ${index + 1} 筆分數為必填`);
+    const score = Number(scores[index]);
+    if (!Number.isInteger(score) || score < 0) throw new Error(`NPI 第 ${index + 1} 筆分數格式錯誤`);
+    return { rowId, base, remove: false, value: { date: formatDateInput(assessedAt), score, notes: notes[index] } };
+  });
+}
+
+function parseCertificateRows(formData: FormData): SubmittedHistoryRow<CertificateValue>[] {
+  const dates = getFormValueList(formData, 'certificateDate');
+  const notes = getFormValueList(formData, 'certificateNote');
+  if (notes.length !== dates.length) throw new Error(HISTORY_FORM_STALE);
+  const meta = readHistoryRowMeta(formData, 'certificate', dates.length);
+
+  return dates.map((date, index) => {
+    const { rowId, base, removed } = meta[index];
+    if (removed || (!date && !notes[index])) return { rowId, base, remove: true, value: null };
+
+    const documentDate = parseDateInput(date, `診斷書第 ${index + 1} 筆日期`);
+    if (!documentDate) throw new Error(`診斷書第 ${index + 1} 筆日期為必填`);
+    return { rowId, base, remove: false, value: { date: formatDateInput(documentDate), notes: notes[index] } };
+  });
+}
+
+const CMS_CONFLICT_MESSAGE =
+  'CMS 等級在你開啟畫面後已被其他人更新，為避免蓋掉對方的資料，這次沒有儲存。請重新整理頁面確認目前的等級後再填。';
+
+const HISTORY_CONFLICT_MESSAGE =
+  'NPI／診斷書在你開啟畫面後已被其他人更新或刪除，為避免蓋掉對方的紀錄，這次沒有儲存。請重新整理頁面載入最新資料（你打過的內容會列在該區的舊草稿提示裡），核對後再填一次。';
+
 function parseCareVisitRecords(
   formData: FormData,
   existingRecords: CareVisitRecord[] = [],
   user?: Awaited<ReturnType<typeof requireUser>>
 ): { records: CareVisitRecord[]; deletedRecords: CareVisitRecord[] } {
   const ids = getFormValueList(formData, 'careVisitId');
+  const bases = getFormValueList(formData, 'careVisitBase');
   const dates = getFormValueList(formData, 'careVisitDate');
   const notes = getFormValueList(formData, 'careVisitNote');
   const deletedFlags = getFormValueList(formData, 'careVisitDeleted');
@@ -230,13 +304,18 @@ function parseCareVisitRecords(
   const rows: CareVisitRecord[] = [];
   const deletedRecords: CareVisitRecord[] = [];
   for (let index = 0; index < rowCount; index += 1) {
+    const markedDeleted = deletedFlags[index] === '1';
     const idValue = ids[index] || crypto.randomUUID();
     const previous = existingById.get(idValue);
-    const dateValue = dates[index] || previous?.visitedAt || '';
-    const noteValue = notes[index] || previous?.note || '';
-    const submittedDeleteFlag = deletedFlags[index];
-    const isDeleted = submittedDeleteFlag === '1' || (!ids.includes(idValue) && Boolean(previous?.deletedAt));
-    if (!dateValue && !noteValue) continue;
+    const dateValue = submittedDate(dates[index], previous?.visitedAt || '');
+    const noteValue = notes[index] ?? previous?.note ?? '';
+    if (!previous && !dateValue && !noteValue) continue;
+    const write = shouldWriteRecord(
+      `關懷訪視第 ${index + 1} 筆`,
+      { opened: bases[index] || '', submitted: recordContent(dates[index] || '', '', notes[index] || '', markedDeleted), next: recordContent(dateValue, '', noteValue, markedDeleted) },
+      previous ? { content: recordContent(previous.visitedAt, '', previous.note, Boolean(previous.deletedAt)), deleted: Boolean(previous.deletedAt) } : null
+    );
+    if (!write) continue;
 
     const visitedAt = parseDateInput(dateValue, `關懷訪視第 ${index + 1} 筆日期`);
     if (!visitedAt) throw new Error(`關懷訪視第 ${index + 1} 筆日期為必填`);
@@ -248,19 +327,20 @@ function parseCareVisitRecords(
       note: noteValue.trim(),
     };
 
-    if (isDeleted) {
-      nextRecord.deletedAt = previous?.deletedAt || new Date().toISOString();
-      nextRecord.deletedBy = previous?.deletedBy || user?.id;
-      nextRecord.deletedByName = previous?.deletedByName || user?.name;
-      nextRecord.deleteReason = previous?.deleteReason || assertDeleteReason(deleteReasons[index] || '', `關懷訪視第 ${index + 1} 筆`);
-      if (!previous?.deletedAt) deletedRecords.push(nextRecord);
+    if (markedDeleted) {
+      nextRecord.deletedAt = new Date().toISOString();
+      nextRecord.deletedBy = user?.id;
+      nextRecord.deletedByName = user?.name;
+      nextRecord.deleteReason = assertDeleteReason(deleteReasons[index] || '', `關懷訪視第 ${index + 1} 筆`);
+      deletedRecords.push(nextRecord);
     }
 
     rows.push(nextRecord);
   }
 
+  const written = new Set(rows.map((row) => row.id));
   for (const existing of existingRecords) {
-    if (existing.id && ids.includes(existing.id)) continue;
+    if (existing.id && written.has(existing.id)) continue;
     rows.push(existing);
   }
 
@@ -276,6 +356,7 @@ function parseSatisfactionSurveys(
   user?: Awaited<ReturnType<typeof requireUser>>
 ): { records: SatisfactionSurveyRecord[]; deletedRecords: SatisfactionSurveyRecord[] } {
   const ids = getFormValueList(formData, 'satisfactionId');
+  const bases = getFormValueList(formData, 'satisfactionBase');
   const dates = getFormValueList(formData, 'satisfactionDate');
   const scores = getFormValueList(formData, 'satisfactionScore');
   const notes = getFormValueList(formData, 'satisfactionNote');
@@ -287,13 +368,19 @@ function parseSatisfactionSurveys(
   const rows: SatisfactionSurveyRecord[] = [];
   const deletedRecords: SatisfactionSurveyRecord[] = [];
   for (let index = 0; index < rowCount; index += 1) {
+    const markedDeleted = deletedFlags[index] === '1';
     const idValue = ids[index] || crypto.randomUUID();
     const previous = existingById.get(idValue);
-    const dateValue = dates[index] || previous?.surveyedAt || '';
-    const scoreValue = scores[index] || (typeof previous?.score === 'number' ? String(previous.score) : '');
-    const noteValue = notes[index] || previous?.note || '';
-    const isDeleted = deletedFlags[index] === '1' || (!ids.includes(idValue) && Boolean(previous?.deletedAt));
-    if (!dateValue && !scoreValue && !noteValue) continue;
+    const dateValue = submittedDate(dates[index], previous?.surveyedAt || '');
+    const scoreValue = scores[index] ?? String(previous?.score ?? '');
+    const noteValue = notes[index] ?? previous?.note ?? '';
+    if (!previous && !dateValue && !scoreValue && !noteValue) continue;
+    const write = shouldWriteRecord(
+      `滿意度調查第 ${index + 1} 筆`,
+      { opened: bases[index] || '', submitted: recordContent(dates[index] || '', scores[index] || '', notes[index] || '', markedDeleted), next: recordContent(dateValue, scoreValue, noteValue, markedDeleted) },
+      previous ? { content: recordContent(previous.surveyedAt, previous.score, previous.note, Boolean(previous.deletedAt)), deleted: Boolean(previous.deletedAt) } : null
+    );
+    if (!write) continue;
 
     const surveyedAt = parseDateInput(dateValue, `滿意度調查第 ${index + 1} 筆日期`);
     if (!surveyedAt) throw new Error(`滿意度調查第 ${index + 1} 筆日期為必填`);
@@ -311,19 +398,20 @@ function parseSatisfactionSurveys(
       note: noteValue.trim(),
     };
 
-    if (isDeleted) {
-      nextRecord.deletedAt = previous?.deletedAt || new Date().toISOString();
-      nextRecord.deletedBy = previous?.deletedBy || user?.id;
-      nextRecord.deletedByName = previous?.deletedByName || user?.name;
-      nextRecord.deleteReason = previous?.deleteReason || assertDeleteReason(deleteReasons[index] || '', `滿意度調查第 ${index + 1} 筆`);
-      if (!previous?.deletedAt) deletedRecords.push(nextRecord);
+    if (markedDeleted) {
+      nextRecord.deletedAt = new Date().toISOString();
+      nextRecord.deletedBy = user?.id;
+      nextRecord.deletedByName = user?.name;
+      nextRecord.deleteReason = assertDeleteReason(deleteReasons[index] || '', `滿意度調查第 ${index + 1} 筆`);
+      deletedRecords.push(nextRecord);
     }
 
     rows.push(nextRecord);
   }
 
+  const written = new Set(rows.map((row) => row.id));
   for (const existing of existingRecords) {
-    if (existing.id && ids.includes(existing.id)) continue;
+    if (existing.id && written.has(existing.id)) continue;
     rows.push(existing);
   }
 
@@ -339,6 +427,7 @@ function parseCaregiverBurdenScales(
   user?: Awaited<ReturnType<typeof requireUser>>
 ): { records: CaregiverBurdenScaleRecord[]; deletedRecords: CaregiverBurdenScaleRecord[] } {
   const ids = getFormValueList(formData, 'caregiverBurdenId');
+  const bases = getFormValueList(formData, 'caregiverBurdenBase');
   const dates = getFormValueList(formData, 'caregiverBurdenDate');
   const scores = getFormValueList(formData, 'caregiverBurdenScore');
   const notes = getFormValueList(formData, 'caregiverBurdenNote');
@@ -350,13 +439,19 @@ function parseCaregiverBurdenScales(
   const rows: CaregiverBurdenScaleRecord[] = [];
   const deletedRecords: CaregiverBurdenScaleRecord[] = [];
   for (let index = 0; index < rowCount; index += 1) {
+    const markedDeleted = deletedFlags[index] === '1';
     const idValue = ids[index] || crypto.randomUUID();
     const previous = existingById.get(idValue);
-    const dateValue = dates[index] || previous?.assessedAt || '';
-    const scoreValue = scores[index] || (typeof previous?.score === 'number' ? String(previous.score) : '');
-    const noteValue = notes[index] || previous?.note || '';
-    const isDeleted = deletedFlags[index] === '1' || (!ids.includes(idValue) && Boolean(previous?.deletedAt));
-    if (!dateValue && !scoreValue && !noteValue) continue;
+    const dateValue = submittedDate(dates[index], previous?.assessedAt || '');
+    const scoreValue = scores[index] ?? String(previous?.score ?? '');
+    const noteValue = notes[index] ?? previous?.note ?? '';
+    if (!previous && !dateValue && !scoreValue && !noteValue) continue;
+    const write = shouldWriteRecord(
+      `照顧者負荷量表第 ${index + 1} 筆`,
+      { opened: bases[index] || '', submitted: recordContent(dates[index] || '', scores[index] || '', notes[index] || '', markedDeleted), next: recordContent(dateValue, scoreValue, noteValue, markedDeleted) },
+      previous ? { content: recordContent(previous.assessedAt, previous.score, previous.note, Boolean(previous.deletedAt)), deleted: Boolean(previous.deletedAt) } : null
+    );
+    if (!write) continue;
 
     const assessedAt = parseDateInput(dateValue, `照顧者負荷量表第 ${index + 1} 筆日期`);
     if (!assessedAt) throw new Error(`照顧者負荷量表第 ${index + 1} 筆日期為必填`);
@@ -374,19 +469,20 @@ function parseCaregiverBurdenScales(
       note: noteValue.trim(),
     };
 
-    if (isDeleted) {
-      nextRecord.deletedAt = previous?.deletedAt || new Date().toISOString();
-      nextRecord.deletedBy = previous?.deletedBy || user?.id;
-      nextRecord.deletedByName = previous?.deletedByName || user?.name;
-      nextRecord.deleteReason = previous?.deleteReason || assertDeleteReason(deleteReasons[index] || '', `照顧者負荷量表第 ${index + 1} 筆`);
-      if (!previous?.deletedAt) deletedRecords.push(nextRecord);
+    if (markedDeleted) {
+      nextRecord.deletedAt = new Date().toISOString();
+      nextRecord.deletedBy = user?.id;
+      nextRecord.deletedByName = user?.name;
+      nextRecord.deleteReason = assertDeleteReason(deleteReasons[index] || '', `照顧者負荷量表第 ${index + 1} 筆`);
+      deletedRecords.push(nextRecord);
     }
 
     rows.push(nextRecord);
   }
 
+  const written = new Set(rows.map((row) => row.id));
   for (const existing of existingRecords) {
-    if (existing.id && ids.includes(existing.id)) continue;
+    if (existing.id && written.has(existing.id)) continue;
     rows.push(existing);
   }
 
@@ -518,70 +614,76 @@ export async function createElder(siteId: string, formData: FormData) {
   const { records: caregiverBurdenScales } = parseCaregiverBurdenScales(formData);
   const hasClosureInfo = validateClosureFields({ closureDate, closureReason, closureNotes });
 
-  const createdElder = await prisma.elder.create({
-    data: {
-      siteId,
-      name,
-      gender,
-      birthDate,
-      caseNumber,
-      intakeDate,
-      closureDate,
-      closureReason,
-      closureNotes,
-      diagnosisDate,
-      bankPaymentCode,
-      paymentAddress,
-      cdrLevel,
-      cmsLevel,
-      siteAssessment,
-      caseSource,
-      followUpHospital,
-      bd03Quota,
-      welfareStatus,
-      staticInterests: parseInterestValues(formData, 'staticInterests', 'staticInterestsOther'),
-      dynamicInterests: parseInterestValues(formData, 'dynamicInterests', 'dynamicInterestsOther'),
-      feeOverrides: getFeeOverrides(formData),
-      isLivingAlone: formData.get('isLivingAlone') === 'on',
-      isSelfFunded,
-      isForeign,
-      isActive: !hasClosureInfo,
-      notes,
-      emergencyContact:
-        emergencyName || emergencyPhone
-          ? { name: emergencyName, phone: emergencyPhone, relation: emergencyRelation }
-          : Prisma.JsonNull,
-      careVisitRecords,
-      satisfactionSurveys,
-      caregiverBurdenScales,
-      cdrAssessmentRecords: assessmentHistory.cdrAssessmentRecords,
-      siteAssessmentRecords: assessmentHistory.siteAssessmentRecords,
-      adlAssessmentRecords: assessmentHistory.adlAssessmentRecords,
-      iadlAssessmentRecords: assessmentHistory.iadlAssessmentRecords,
-      npiqAssessments: npiqAssessments.length
-        ? {
-            create: npiqAssessments.map((assessment) => ({
-              siteId,
-              assessedAt: assessment.assessedAt,
-              score: assessment.score,
-              notes: assessment.notes,
-            })),
-          }
-        : undefined,
-      diagnosisCertificates: diagnosisCertificates.length
-        ? {
-            create: diagnosisCertificates.map((certificate) => ({
-              siteId,
-              documentDate: certificate.documentDate,
-              notes: certificate.notes,
-            })),
-          }
-        : undefined,
-    },
-    select: {
-      id: true,
-    },
-  });
+  const createdElder = await prisma.$transaction(async (tx) => {
+    if (!hasClosureInfo) {
+      await lockElderRegistry(tx, siteId);
+      await assertCaseNumberAvailable(tx, siteId, caseNumber);
+    }
+    return tx.elder.create({
+      data: {
+        siteId,
+        name,
+        gender,
+        birthDate,
+        caseNumber,
+        intakeDate,
+        closureDate,
+        closureReason,
+        closureNotes,
+        diagnosisDate,
+        bankPaymentCode,
+        paymentAddress,
+        cdrLevel,
+        cmsLevel,
+        siteAssessment,
+        caseSource,
+        followUpHospital,
+        bd03Quota,
+        welfareStatus,
+        staticInterests: parseInterestValues(formData, 'staticInterests', 'staticInterestsOther'),
+        dynamicInterests: parseInterestValues(formData, 'dynamicInterests', 'dynamicInterestsOther'),
+        feeOverrides: getFeeOverrides(formData),
+        isLivingAlone: formData.get('isLivingAlone') === 'on',
+        isSelfFunded,
+        isForeign,
+        isActive: !hasClosureInfo,
+        notes,
+        emergencyContact:
+          emergencyName || emergencyPhone || emergencyRelation
+            ? { name: emergencyName, phone: emergencyPhone, relation: emergencyRelation }
+            : Prisma.JsonNull,
+        careVisitRecords,
+        satisfactionSurveys,
+        caregiverBurdenScales,
+        cdrAssessmentRecords: assessmentHistory.cdrAssessmentRecords,
+        siteAssessmentRecords: assessmentHistory.siteAssessmentRecords,
+        adlAssessmentRecords: assessmentHistory.adlAssessmentRecords,
+        iadlAssessmentRecords: assessmentHistory.iadlAssessmentRecords,
+        npiqAssessments: npiqAssessments.length
+          ? {
+              create: npiqAssessments.map((assessment) => ({
+                siteId,
+                assessedAt: assessment.assessedAt,
+                score: assessment.score,
+                notes: assessment.notes,
+              })),
+            }
+          : undefined,
+        diagnosisCertificates: diagnosisCertificates.length
+          ? {
+              create: diagnosisCertificates.map((certificate) => ({
+                siteId,
+                documentDate: certificate.documentDate,
+                notes: certificate.notes,
+              })),
+            }
+          : undefined,
+      },
+      select: {
+        id: true,
+      },
+    });
+  }, BILLING_TX);
 
   revalidatePath(`/${siteId}/elders`);
   revalidatePath(`/${siteId}/elders/assessment-scales`);
@@ -591,127 +693,93 @@ export async function createElder(siteId: string, formData: FormData) {
   redirect(`/${siteId}/elders`);
 }
 
+// 主檔只寫自己表單有的欄位。CDR / CMS / 據點評估、NPI、診斷書、關懷訪視、滿意度、
+// 照顧者負荷與各項量表歷程都在「據點評估」頁維護（updateElderAssessmentTracking 等），
+// 這裡若一併覆寫，只改個聯絡電話也會把那些紀錄清掉。
 export async function updateElder(siteId: string, elderId: string, formData: FormData) {
   const user = await requireUser();
   guard(siteId, user);
 
-  const existing = await prisma.elder.findUnique({ where: { id: elderId } });
-  if (!existing || existing.siteId !== siteId) throw new Error('長者不存在');
+  await prisma.$transaction(async (tx) => {
+    await lockElderRegistry(tx, siteId);
+    // 鎖住這位長者後才比對畫面版本，比對完到寫入之間不會被別人插進來。
+    await tx.$queryRaw`SELECT id FROM elders WHERE id = ${elderId}::uuid FOR UPDATE`;
+    const existing = await tx.elder.findUnique({ where: { id: elderId } });
+    if (!existing || existing.siteId !== siteId) throw new Error('長者不存在');
+    // 整張主檔一起送出，舊畫面會把別人剛做的結案、返案或修改寫回原樣。
+    if (formData.get('masterVersion') !== elderMasterVersion(existing)) throw new Error(ELDER_MASTER_STALE_MESSAGE);
 
-  const name = String(formData.get('name') || '').trim();
-  if (!name) throw new Error('姓名為必填');
+    const name = String(formData.get('name') || '').trim();
+    if (!name) throw new Error('姓名為必填');
 
-  const birthDate = parseOptionalDate(formData, 'birthDate', '出生日期');
-  const closureDate = parseOptionalDate(formData, 'closureDate', '結案日期');
-  const closureReason = parseClosureReason(formData);
-  const closureNotes = String(formData.get('closureNotes') || '').trim() || null;
-  const emergencyName = String(formData.get('emergencyName') || '') || null;
-  const emergencyPhone = String(formData.get('emergencyPhone') || '') || null;
-  const emergencyRelation = String(formData.get('emergencyRelation') || '') || null;
-  const npiqAssessments = parseNpiqAssessments(formData);
-  const diagnosisCertificates = parseDiagnosisCertificates(formData);
-  const { records: satisfactionSurveys } = parseSatisfactionSurveys(
-    formData,
-    normalizeSatisfactionSurveyRecords(existing.satisfactionSurveys, { includeDeleted: true }),
-    user
-  );
-  const { records: caregiverBurdenScales } = parseCaregiverBurdenScales(
-    formData,
-    normalizeCaregiverBurdenScaleRecords(existing.caregiverBurdenScales, { includeDeleted: true }),
-    user
-  );
-  const assessmentHistory = parseAssessmentHistoryFormData(
-    formData,
-    {
-      cdrAssessmentRecords: normalizeCdrAssessmentRecords(existing.cdrAssessmentRecords, { includeDeleted: true }),
-      siteAssessmentRecords: normalizeSiteAssessmentRecords(existing.siteAssessmentRecords, { includeDeleted: true }),
-      adlAssessmentRecords: normalizeAdlAssessmentRecords(existing.adlAssessmentRecords, { includeDeleted: true }),
-      iadlAssessmentRecords: normalizeIadlAssessmentRecords(existing.iadlAssessmentRecords, { includeDeleted: true }),
-    },
-    user
-  );
-  const hasClosureInfo = validateClosureFields({ closureDate, closureReason, closureNotes });
-  const hadClosureInfo = Boolean(existing.closureDate || existing.closureReason || existing.closureNotes);
-  const nextIsActive = hasClosureInfo ? false : hadClosureInfo ? true : existing.isActive;
+    const birthDate = parseOptionalDate(formData, 'birthDate', '出生日期');
+    const closureDate = parseOptionalDate(formData, 'closureDate', '結案日期');
+    const closureReason = parseClosureReason(formData);
+    let closureNotes = String(formData.get('closureNotes') || '').trim() || null;
+    let notes = String(formData.get('notes') || '') || null;
+    const emergencyName = String(formData.get('emergencyName') || '') || null;
+    const emergencyPhone = String(formData.get('emergencyPhone') || '') || null;
+    const emergencyRelation = String(formData.get('emergencyRelation') || '') || null;
+    // 舊版匯入返案只清了日期與原因，在案長者身上留著結案備註而存不了檔：原樣送回時併入個案備註。
+    const unifyLines = (text: string | null) => text?.replace(/\r\n/g, '\n').trim() ?? null;
+    if (
+      existing.isActive &&
+      !existing.closureDate &&
+      !existing.closureReason &&
+      !closureDate &&
+      !closureReason &&
+      closureNotes &&
+      unifyLines(closureNotes) === unifyLines(existing.closureNotes)
+    ) {
+      notes = archiveClosureRecord(notes, { closureDate: null, closureReason: null, closureNotes });
+      closureNotes = null;
+    }
+    const hasClosureInfo = validateClosureFields({ closureDate, closureReason, closureNotes });
+    const hadClosureInfo = Boolean(existing.closureDate || existing.closureReason || existing.closureNotes);
+    const nextIsActive = hasClosureInfo ? false : hadClosureInfo ? true : existing.isActive;
+    const caseNumber = String(formData.get('caseNumber') || '').trim() || null;
+    // 只擋「新佔用」案號（改號或返案）；原本就重複的在案資料仍可修改其他欄位。
+    if (nextIsActive && (!existing.isActive || caseNumber !== existing.caseNumber)) {
+      await assertCaseNumberAvailable(tx, siteId, caseNumber, elderId);
+    }
+    const intakeDate = parseOptionalDate(formData, 'intakeDate', '收案日期');
+    // 返案會覆寫收案日與結案資料：原服務期間另外保留，過去月份的報表才不會漏人。
+    const serviceHistory = archiveServicePeriod(existing, { intakeDate, closureDate });
 
-  await prisma.elder.update({
-    where: { id: elderId },
-    data: {
-      name,
-      gender: String(formData.get('gender') || '') || null,
-      birthDate,
-      caseNumber: String(formData.get('caseNumber') || '').trim() || null,
-      intakeDate: parseOptionalDate(formData, 'intakeDate', '收案日期'),
-      closureDate,
-      closureReason,
-      closureNotes,
-      diagnosisDate: parseOptionalDate(formData, 'diagnosisDate', '確診日期'),
-      bankPaymentCode: String(formData.get('bankPaymentCode') || '').trim() || null,
-      paymentAddress: String(formData.get('paymentAddress') || '').trim() || null,
-      cdrLevel: latestCdrLevel(assessmentHistory.cdrAssessmentRecords) ?? (String(formData.get('cdrLevel') || '') || null),
-      cmsLevel: String(formData.get('cmsLevel') || '') || null,
-      siteAssessment: latestSiteAssessment(assessmentHistory.siteAssessmentRecords) ?? parseSiteAssessment(formData),
-      caseSource: String(formData.get('caseSource') || '').trim() || null,
-      followUpHospital: String(formData.get('followUpHospital') || '').trim() || null,
-      bd03Quota: parseOptionalDecimal(formData, 'bd03Quota', 'BD03額度'),
-      welfareStatus: parseWelfareStatus(formData.get('welfareStatus')),
-      staticInterests: parseInterestValues(formData, 'staticInterests', 'staticInterestsOther'),
-      dynamicInterests: parseInterestValues(formData, 'dynamicInterests', 'dynamicInterestsOther'),
-      feeOverrides: getFeeOverrides(formData),
-      isLivingAlone: formData.get('isLivingAlone') === 'on',
-      isSelfFunded: formData.get('isSelfFunded') === 'on',
-      isForeign: formData.get('isForeign') === 'on',
-      isActive: nextIsActive,
-      notes: String(formData.get('notes') || '') || null,
-      emergencyContact:
-        emergencyName || emergencyPhone
-          ? { name: emergencyName, phone: emergencyPhone, relation: emergencyRelation }
-          : Prisma.JsonNull,
-      careVisitRecords:
-        formData.has('careVisitDate') || formData.has('careVisitNote')
-          ? parseCareVisitRecords(
-              formData,
-              normalizeCareVisitRecords(existing.careVisitRecords, { includeDeleted: true }),
-              user
-            ).records
-          : existing.careVisitRecords ?? Prisma.JsonNull,
-      satisfactionSurveys,
-      caregiverBurdenScales,
-      cdrAssessmentRecords:
-        formData.has('cdrAssessmentDate') || formData.has('cdrAssessmentLevel') || formData.has('cdrAssessmentNote')
-          ? assessmentHistory.cdrAssessmentRecords
-          : normalizeCdrAssessmentRecords(existing.cdrAssessmentRecords),
-      siteAssessmentRecords:
-        formData.has('siteAssessmentDate') || formData.has('siteAssessmentGrade') || formData.has('siteAssessmentNote')
-          ? assessmentHistory.siteAssessmentRecords
-          : normalizeSiteAssessmentRecords(existing.siteAssessmentRecords),
-      adlAssessmentRecords:
-        formData.has('adlAssessmentDate') || formData.has('adlAssessmentScore') || formData.has('adlAssessmentNote')
-          ? assessmentHistory.adlAssessmentRecords
-          : normalizeAdlAssessmentRecords(existing.adlAssessmentRecords),
-      iadlAssessmentRecords:
-        formData.has('iadlAssessmentDate') || formData.has('iadlAssessmentScore') || formData.has('iadlAssessmentNote')
-          ? assessmentHistory.iadlAssessmentRecords
-          : normalizeIadlAssessmentRecords(existing.iadlAssessmentRecords),
-      npiqAssessments: {
-        deleteMany: {},
-        create: npiqAssessments.map((assessment) => ({
-          siteId,
-          assessedAt: assessment.assessedAt,
-          score: assessment.score,
-          notes: assessment.notes,
-        })),
+    await tx.elder.update({
+      where: { id: elderId },
+      data: {
+        name,
+        gender: String(formData.get('gender') || '') || null,
+        birthDate,
+        caseNumber,
+        intakeDate,
+        closureDate,
+        closureReason,
+        closureNotes,
+        ...(serviceHistory ? { serviceHistory } : {}),
+        diagnosisDate: parseOptionalDate(formData, 'diagnosisDate', '確診日期'),
+        bankPaymentCode: String(formData.get('bankPaymentCode') || '').trim() || null,
+        paymentAddress: String(formData.get('paymentAddress') || '').trim() || null,
+        caseSource: String(formData.get('caseSource') || '').trim() || null,
+        followUpHospital: String(formData.get('followUpHospital') || '').trim() || null,
+        bd03Quota: parseOptionalDecimal(formData, 'bd03Quota', 'BD03額度'),
+        welfareStatus: parseWelfareStatus(formData.get('welfareStatus')),
+        staticInterests: parseInterestValues(formData, 'staticInterests', 'staticInterestsOther'),
+        dynamicInterests: parseInterestValues(formData, 'dynamicInterests', 'dynamicInterestsOther'),
+        feeOverrides: getFeeOverrides(formData),
+        isLivingAlone: formData.get('isLivingAlone') === 'on',
+        isSelfFunded: formData.get('isSelfFunded') === 'on',
+        isForeign: formData.get('isForeign') === 'on',
+        isActive: nextIsActive,
+        notes,
+        emergencyContact:
+          emergencyName || emergencyPhone || emergencyRelation
+            ? { name: emergencyName, phone: emergencyPhone, relation: emergencyRelation }
+            : Prisma.JsonNull,
       },
-      diagnosisCertificates: {
-        deleteMany: {},
-        create: diagnosisCertificates.map((certificate) => ({
-          siteId,
-          documentDate: certificate.documentDate,
-          notes: certificate.notes,
-        })),
-      },
-    },
-  });
+    });
+  }, BILLING_TX);
 
   revalidatePath(`/${siteId}/elders`);
   revalidatePath(`/${siteId}/elders/${elderId}`);
@@ -765,87 +833,172 @@ export async function uploadElderSignedDocument(siteId: string, elderId: string,
   revalidatePath(`/${siteId}/elders/${elderId}`);
 }
 
-export async function updateElderAssessmentTracking(siteId: string, elderId: string, formData: FormData) {
+type TrackingOutcome =
+  | { conflict: string }
+  | {
+      conflict?: undefined;
+      deletedCareVisits: CareVisitRecord[];
+      deletedSatisfactionSurveys: SatisfactionSurveyRecord[];
+      deletedCaregiverBurdenScales: CaregiverBurdenScaleRecord[];
+      deletedAssessments: ReturnType<typeof parseAssessmentHistoryFormData>['deletedRecords'];
+    };
+
+export async function updateElderAssessmentTracking(
+  siteId: string,
+  elderId: string,
+  formData: FormData
+): Promise<{ errorMessage: string } | void> {
   const user = await requireUser();
   guard(siteId, user);
 
-  const existing = await prisma.elder.findUnique({
-    where: { id: elderId },
-    include: {
-      npiqAssessments: true,
-      diagnosisCertificates: true,
-    },
-  });
-  if (!existing || existing.siteId !== siteId) throw new Error('長者不存在');
+  // 每個區塊的儲存鈕只寫自己的欄位；畫面最下方的「儲存評估紀錄」才是全部（all）。
+  // 舊版畫面送出整張表單時，別的區塊若停在舊資料，就會把同事剛存的內容蓋掉。
+  const section = parseAssessmentSection(formData.get('section'));
+  const wants = (name: AssessmentSectionName) => section === 'all' || section === name;
 
-  const npiqAssessments = parseNpiqAssessments(formData);
-  const diagnosisCertificates = parseDiagnosisCertificates(formData);
-  const { records: careVisitRecords, deletedRecords: deletedCareVisits } = parseCareVisitRecords(
-    formData,
-    normalizeCareVisitRecords(existing.careVisitRecords, { includeDeleted: true }),
-    user
-  );
-  const { records: satisfactionSurveys, deletedRecords: deletedSatisfactionSurveys } = parseSatisfactionSurveys(
-    formData,
-    normalizeSatisfactionSurveyRecords(existing.satisfactionSurveys, { includeDeleted: true }),
-    user
-  );
-  const { records: caregiverBurdenScales, deletedRecords: deletedCaregiverBurdenScales } = parseCaregiverBurdenScales(
-    formData,
-    normalizeCaregiverBurdenScaleRecords(existing.caregiverBurdenScales, { includeDeleted: true }),
-    user
-  );
-  const assessmentHistory = parseAssessmentHistoryFormData(
-    formData,
-    {
-      cdrAssessmentRecords: normalizeCdrAssessmentRecords(existing.cdrAssessmentRecords, { includeDeleted: true }),
-      siteAssessmentRecords: normalizeSiteAssessmentRecords(existing.siteAssessmentRecords, { includeDeleted: true }),
-      adlAssessmentRecords: normalizeAdlAssessmentRecords(existing.adlAssessmentRecords, { includeDeleted: true }),
-      iadlAssessmentRecords: normalizeIadlAssessmentRecords(existing.iadlAssessmentRecords, { includeDeleted: true }),
-    },
-    user
-  );
+  const outcome = await prisma.$transaction(async (tx): Promise<TrackingOutcome> => {
+    // 同一位長者的評估儲存一次只跑一個，讀到的現值才不會在寫入前被別人改掉。
+    await tx.$queryRaw`SELECT id FROM elders WHERE id = ${elderId}::uuid FOR UPDATE`;
+    const existing = await tx.elder.findUnique({
+      where: { id: elderId },
+      include: { npiqAssessments: true, diagnosisCertificates: true },
+    });
+    if (!existing || existing.siteId !== siteId) throw new Error('長者不存在');
 
-  const cmsLevel = String(formData.get('cmsLevel') || '').trim() || null;
+    const data: Prisma.ElderUpdateInput = {};
+    let deletedCareVisits: CareVisitRecord[] = [];
+    let deletedSatisfactionSurveys: SatisfactionSurveyRecord[] = [];
+    let deletedCaregiverBurdenScales: CaregiverBurdenScaleRecord[] = [];
+    let deletedAssessments: ReturnType<typeof parseAssessmentHistoryFormData>['deletedRecords'] = [];
 
-  await prisma.elder.update({
-    where: { id: elderId },
-    data: {
-      cdrLevel: latestCdrLevel(assessmentHistory.cdrAssessmentRecords) ?? existing.cdrLevel,
-      cmsLevel,
-      siteAssessment: latestSiteAssessment(assessmentHistory.siteAssessmentRecords) ?? existing.siteAssessment,
-      careVisitRecords,
-      satisfactionSurveys,
-      caregiverBurdenScales,
-      cdrAssessmentRecords: assessmentHistory.cdrAssessmentRecords,
-      siteAssessmentRecords: assessmentHistory.siteAssessmentRecords,
-      adlAssessmentRecords: assessmentHistory.adlAssessmentRecords,
-      iadlAssessmentRecords: assessmentHistory.iadlAssessmentRecords,
-      npiqAssessments: {
-        deleteMany: {},
-        create: npiqAssessments.map((assessment) => ({
-          siteId,
-          assessedAt: assessment.assessedAt,
-          score: assessment.score,
-          notes: assessment.notes,
+    if (wants('npiq')) {
+      const npiqPlan = planHistorySync(
+        parseNpiqRows(formData),
+        existing.npiqAssessments.map((row) => ({
+          id: row.id,
+          value: { date: formatDateInput(row.assessedAt), score: row.score, notes: row.notes ?? '' },
         })),
-      },
-      diagnosisCertificates: {
-        deleteMany: {},
-        create: diagnosisCertificates.map((certificate) => ({
-          siteId,
-          documentDate: certificate.documentDate,
-          notes: certificate.notes,
+        canonNpiq
+      );
+      const certificatePlan = planHistorySync(
+        parseCertificateRows(formData),
+        existing.diagnosisCertificates.map((row) => ({
+          id: row.id,
+          value: { date: formatDateInput(row.documentDate), notes: row.notes ?? '' },
         })),
-      },
-    },
+        canonCertificate
+      );
+      if (npiqPlan.conflicts.length > 0 || certificatePlan.conflicts.length > 0) {
+        return { conflict: HISTORY_CONFLICT_MESSAGE };
+      }
+
+      const day = (date: string) => new Date(`${date}T00:00:00.000Z`);
+      data.npiqAssessments = {
+        ...(npiqPlan.deletes.length > 0 ? { deleteMany: { id: { in: npiqPlan.deletes } } } : {}),
+        update: npiqPlan.updates.map(({ id, value }) => ({
+          where: { id },
+          data: { assessedAt: day(value.date), score: value.score, notes: value.notes || null },
+        })),
+        create: npiqPlan.creates.map((value) => ({
+          siteId,
+          assessedAt: day(value.date),
+          score: value.score,
+          notes: value.notes || null,
+        })),
+      };
+      data.diagnosisCertificates = {
+        ...(certificatePlan.deletes.length > 0 ? { deleteMany: { id: { in: certificatePlan.deletes } } } : {}),
+        update: certificatePlan.updates.map(({ id, value }) => ({
+          where: { id },
+          data: { documentDate: day(value.date), notes: value.notes || null },
+        })),
+        create: certificatePlan.creates.map((value) => ({
+          siteId,
+          documentDate: day(value.date),
+          notes: value.notes || null,
+        })),
+      };
+    }
+
+    if (wants('careVisit')) {
+      const parsed = parseCareVisitRecords(
+        formData,
+        normalizeCareVisitRecords(existing.careVisitRecords, { includeDeleted: true }),
+        user
+      );
+      data.careVisitRecords = parsed.records;
+      deletedCareVisits = parsed.deletedRecords;
+    }
+
+    if (wants('feedback')) {
+      const satisfaction = parseSatisfactionSurveys(
+        formData,
+        normalizeSatisfactionSurveyRecords(existing.satisfactionSurveys, { includeDeleted: true }),
+        user
+      );
+      const burden = parseCaregiverBurdenScales(
+        formData,
+        normalizeCaregiverBurdenScaleRecords(existing.caregiverBurdenScales, { includeDeleted: true }),
+        user
+      );
+      data.satisfactionSurveys = satisfaction.records;
+      data.caregiverBurdenScales = burden.records;
+      deletedSatisfactionSurveys = satisfaction.deletedRecords;
+      deletedCaregiverBurdenScales = burden.deletedRecords;
+    }
+
+    if (wants('level')) {
+      const assessmentHistory = parseAssessmentHistoryFormData(
+        formData,
+        {
+          cdrAssessmentRecords: normalizeCdrAssessmentRecords(existing.cdrAssessmentRecords, { includeDeleted: true }),
+          siteAssessmentRecords: normalizeSiteAssessmentRecords(existing.siteAssessmentRecords, { includeDeleted: true }),
+          adlAssessmentRecords: normalizeAdlAssessmentRecords(existing.adlAssessmentRecords, { includeDeleted: true }),
+          iadlAssessmentRecords: normalizeIadlAssessmentRecords(existing.iadlAssessmentRecords, { includeDeleted: true }),
+        },
+        user
+      );
+      data.cdrLevel = masterScoreAfterSave(
+        existing.cdrLevel,
+        latestCdrLevel(normalizeCdrAssessmentRecords(existing.cdrAssessmentRecords)),
+        latestCdrLevel(assessmentHistory.cdrAssessmentRecords)
+      );
+      data.siteAssessment = masterScoreAfterSave(
+        existing.siteAssessment,
+        latestSiteAssessment(normalizeSiteAssessmentRecords(existing.siteAssessmentRecords)),
+        latestSiteAssessment(assessmentHistory.siteAssessmentRecords)
+      );
+      data.cdrAssessmentRecords = assessmentHistory.cdrAssessmentRecords;
+      data.siteAssessmentRecords = assessmentHistory.siteAssessmentRecords;
+      data.adlAssessmentRecords = assessmentHistory.adlAssessmentRecords;
+      data.iadlAssessmentRecords = assessmentHistory.iadlAssessmentRecords;
+      deletedAssessments = assessmentHistory.deletedRecords;
+    }
+
+    if (wants('cms')) {
+      const submitted = String(formData.get('cmsLevel') || '').trim();
+      const opened = String(formData.get('cmsBase') || '').trim();
+      const current = existing.cmsLevel ?? '';
+      if (submitted !== opened && submitted !== current) {
+        if (current !== opened) return { conflict: CMS_CONFLICT_MESSAGE };
+        data.cmsLevel = submitted || null;
+      }
+    }
+
+    if (Object.keys(data).length > 0) {
+      await tx.elder.update({ where: { id: elderId }, data });
+    }
+    return { deletedCareVisits, deletedSatisfactionSurveys, deletedCaregiverBurdenScales, deletedAssessments };
   });
 
+  if (outcome.conflict !== undefined) return { errorMessage: outcome.conflict };
+
+  const { deletedCareVisits, deletedSatisfactionSurveys, deletedCaregiverBurdenScales, deletedAssessments } = outcome;
   const deletedCounts = {
     careVisits: deletedCareVisits.length,
     satisfactionSurveys: deletedSatisfactionSurveys.length,
     caregiverBurdenScales: deletedCaregiverBurdenScales.length,
-    assessments: assessmentHistory.deletedRecords.length,
+    assessments: deletedAssessments.length,
   };
   const totalDeletedCount = Object.values(deletedCounts).reduce((sum, count) => sum + count, 0);
   if (totalDeletedCount > 0) {
@@ -860,7 +1013,7 @@ export async function updateElderAssessmentTracking(siteId: string, elderId: str
         careVisitDates: deletedCareVisits.map((record) => record.visitedAt),
         satisfactionDates: deletedSatisfactionSurveys.map((record) => record.surveyedAt),
         caregiverBurdenDates: deletedCaregiverBurdenScales.map((record) => record.assessedAt),
-        assessmentRecords: assessmentHistory.deletedRecords,
+        assessmentRecords: deletedAssessments,
       },
       severity: 'warning',
     });
@@ -874,20 +1027,19 @@ export async function updateElderCareVisits(siteId: string, elderId: string, for
   const user = await requireUser();
   guard(siteId, user);
 
-  const existing = await prisma.elder.findUnique({ where: { id: elderId } });
-  if (!existing || existing.siteId !== siteId) throw new Error('長者不存在');
+  const deletedCareVisits = await prisma.$transaction(async (tx) => {
+    // 和據點評估的儲存一樣鎖住這位長者：兩台裝置同時按儲存時，後者要讀得到前者剛寫入的紀錄。
+    await tx.$queryRaw`SELECT id FROM elders WHERE id = ${elderId}::uuid FOR UPDATE`;
+    const existing = await tx.elder.findUnique({ where: { id: elderId } });
+    if (!existing || existing.siteId !== siteId) throw new Error('長者不存在');
 
-  const { records: careVisitRecords, deletedRecords: deletedCareVisits } = parseCareVisitRecords(
-    formData,
-    normalizeCareVisitRecords(existing.careVisitRecords, { includeDeleted: true }),
-    user
-  );
-
-  await prisma.elder.update({
-    where: { id: elderId },
-    data: {
-      careVisitRecords,
-    },
+    const { records: careVisitRecords, deletedRecords } = parseCareVisitRecords(
+      formData,
+      normalizeCareVisitRecords(existing.careVisitRecords, { includeDeleted: true }),
+      user
+    );
+    await tx.elder.update({ where: { id: elderId }, data: { careVisitRecords } });
+    return deletedRecords;
   });
 
   if (deletedCareVisits.length > 0) {
@@ -917,45 +1069,50 @@ export async function restoreElderAssessmentRecord(siteId: string, elderId: stri
   const recordId = String(formData.get('recordId') || '').trim();
   if (!recordId) throw new Error('缺少要復原的紀錄 ID');
 
-  const existing = await prisma.elder.findUnique({ where: { id: elderId } });
-  if (!existing || existing.siteId !== siteId) throw new Error('長者不存在');
+  const restoredRecord = await prisma.$transaction(async (tx) => {
+    // 紀錄清單是整份覆寫：和一般儲存鎖同一位長者、鎖到之後才讀，才不會蓋掉別人剛存的紀錄。
+    await tx.$queryRaw`SELECT id FROM elders WHERE id = ${elderId}::uuid FOR UPDATE`;
+    const existing = await tx.elder.findUnique({ where: { id: elderId } });
+    if (!existing || existing.siteId !== siteId) throw new Error('長者不存在');
 
-  let restoredRecord: RestorableAssessmentRecord;
-  const data: Prisma.ElderUpdateInput = {};
+    let restoredRecord: RestorableAssessmentRecord;
+    const data: Prisma.ElderUpdateInput = {};
 
-  if (recordType === 'careVisit') {
-    const result = restoreRecordById(normalizeCareVisitRecords(existing.careVisitRecords, { includeDeleted: true }), recordId);
-    data.careVisitRecords = result.nextRecords;
-    restoredRecord = result.restoredRecord;
-  } else if (recordType === 'satisfaction') {
-    const result = restoreRecordById(normalizeSatisfactionSurveyRecords(existing.satisfactionSurveys, { includeDeleted: true }), recordId);
-    data.satisfactionSurveys = result.nextRecords;
-    restoredRecord = result.restoredRecord;
-  } else if (recordType === 'caregiverBurden') {
-    const result = restoreRecordById(normalizeCaregiverBurdenScaleRecords(existing.caregiverBurdenScales, { includeDeleted: true }), recordId);
-    data.caregiverBurdenScales = result.nextRecords;
-    restoredRecord = result.restoredRecord;
-  } else if (recordType === 'cdr') {
-    const result = restoreRecordById(normalizeCdrAssessmentRecords(existing.cdrAssessmentRecords, { includeDeleted: true }), recordId);
-    data.cdrAssessmentRecords = result.nextRecords;
-    data.cdrLevel = latestCdrLevel(result.nextRecords) ?? existing.cdrLevel;
-    restoredRecord = result.restoredRecord;
-  } else if (recordType === 'siteAssessment') {
-    const result = restoreRecordById(normalizeSiteAssessmentRecords(existing.siteAssessmentRecords, { includeDeleted: true }), recordId);
-    data.siteAssessmentRecords = result.nextRecords;
-    data.siteAssessment = latestSiteAssessment(result.nextRecords) ?? existing.siteAssessment;
-    restoredRecord = result.restoredRecord;
-  } else if (recordType === 'adl') {
-    const result = restoreRecordById(normalizeAdlAssessmentRecords(existing.adlAssessmentRecords, { includeDeleted: true }), recordId);
-    data.adlAssessmentRecords = result.nextRecords;
-    restoredRecord = result.restoredRecord;
-  } else {
-    const result = restoreRecordById(normalizeIadlAssessmentRecords(existing.iadlAssessmentRecords, { includeDeleted: true }), recordId);
-    data.iadlAssessmentRecords = result.nextRecords;
-    restoredRecord = result.restoredRecord;
-  }
+    if (recordType === 'careVisit') {
+      const result = restoreRecordById(normalizeCareVisitRecords(existing.careVisitRecords, { includeDeleted: true }), recordId);
+      data.careVisitRecords = result.nextRecords;
+      restoredRecord = result.restoredRecord;
+    } else if (recordType === 'satisfaction') {
+      const result = restoreRecordById(normalizeSatisfactionSurveyRecords(existing.satisfactionSurveys, { includeDeleted: true }), recordId);
+      data.satisfactionSurveys = result.nextRecords;
+      restoredRecord = result.restoredRecord;
+    } else if (recordType === 'caregiverBurden') {
+      const result = restoreRecordById(normalizeCaregiverBurdenScaleRecords(existing.caregiverBurdenScales, { includeDeleted: true }), recordId);
+      data.caregiverBurdenScales = result.nextRecords;
+      restoredRecord = result.restoredRecord;
+    } else if (recordType === 'cdr') {
+      const result = restoreRecordById(normalizeCdrAssessmentRecords(existing.cdrAssessmentRecords, { includeDeleted: true }), recordId);
+      data.cdrAssessmentRecords = result.nextRecords;
+      data.cdrLevel = latestCdrLevel(result.nextRecords) ?? existing.cdrLevel;
+      restoredRecord = result.restoredRecord;
+    } else if (recordType === 'siteAssessment') {
+      const result = restoreRecordById(normalizeSiteAssessmentRecords(existing.siteAssessmentRecords, { includeDeleted: true }), recordId);
+      data.siteAssessmentRecords = result.nextRecords;
+      data.siteAssessment = latestSiteAssessment(result.nextRecords) ?? existing.siteAssessment;
+      restoredRecord = result.restoredRecord;
+    } else if (recordType === 'adl') {
+      const result = restoreRecordById(normalizeAdlAssessmentRecords(existing.adlAssessmentRecords, { includeDeleted: true }), recordId);
+      data.adlAssessmentRecords = result.nextRecords;
+      restoredRecord = result.restoredRecord;
+    } else {
+      const result = restoreRecordById(normalizeIadlAssessmentRecords(existing.iadlAssessmentRecords, { includeDeleted: true }), recordId);
+      data.iadlAssessmentRecords = result.nextRecords;
+      restoredRecord = result.restoredRecord;
+    }
 
-  await prisma.elder.update({ where: { id: elderId }, data });
+    await tx.elder.update({ where: { id: elderId }, data });
+    return restoredRecord;
+  });
   await writeAuditLog({
     action: 'elder.assessment_record.restore',
     siteId,

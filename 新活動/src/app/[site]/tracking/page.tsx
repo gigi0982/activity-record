@@ -1,9 +1,13 @@
+import Link from 'next/link';
 import { Target, Trash2 } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
 import { BackLink } from '@/components/BackLink';
+import { MONTHLY_LOCK_CATEGORY, stripMonthlyBillingBasis } from '@/lib/monthly-lock';
+import { requirePageUser } from '@/lib/session';
 import { createTracking, updateTrackingProgress, deleteTracking } from './actions';
 
 export default async function TrackingPage({ params }: { params: Promise<{ site: string }> }) {
+  await requirePageUser();
   const { site: siteId } = await params;
   const items = await prisma.trackingItem.findMany({
     where: { siteId },
@@ -80,10 +84,12 @@ export default async function TrackingPage({ params }: { params: Promise<{ site:
                     </span>
                   )}
                   {t.description && (
-                    <p className="text-sm text-gray-600 mt-1">{t.description}</p>
+                    <p className="text-sm text-gray-600 mt-1">
+                      {t.category === MONTHLY_LOCK_CATEGORY ? stripMonthlyBillingBasis(t.description) : t.description}
+                    </p>
                   )}
                 </div>
-                <form
+                {t.category !== MONTHLY_LOCK_CATEGORY && <form
                   action={async () => {
                     'use server';
                     await deleteTracking(siteId, t.id);
@@ -92,9 +98,14 @@ export default async function TrackingPage({ params }: { params: Promise<{ site:
                   <button type="submit" className="text-red-500 hover:text-red-700 p-1">
                     <Trash2 className="w-4 h-4" />
                   </button>
-                </form>
+                </form>}
               </div>
 
+              {t.category === MONTHLY_LOCK_CATEGORY ? (
+                <Link href={`/${siteId}/fees`} className="text-sm font-medium text-indigo-700 underline">
+                  請由管理員到月結報表解除鎖定
+                </Link>
+              ) : (
               <form
                 action={async (fd: FormData) => {
                   'use server';
@@ -119,6 +130,7 @@ export default async function TrackingPage({ params }: { params: Promise<{ site:
                   更新
                 </button>
               </form>
+              )}
             </div>
           ))
         )}

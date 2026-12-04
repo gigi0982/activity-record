@@ -1,6 +1,6 @@
 import type { SiteAssessmentGrade } from '@prisma/client';
 import { SITE_ASSESSMENT_OPTIONS } from './elder-support';
-import type { SoftDeletedRecordFields, SoftDeleteNormalizeOptions } from './elder-care';
+import { ensureRecordIds, type SoftDeletedRecordFields, type SoftDeleteNormalizeOptions } from './elder-care';
 
 export const CDR_ASSESSMENT_OPTIONS = ['0.5', '1', '2', '3'] as const;
 
@@ -28,6 +28,18 @@ export type IadlAssessmentRecord = SoftDeletedRecordFields & {
   note: string;
 };
 
+/** 排「哪一筆最新」用：舊格式（2026/5/1、115.05.01）換成西元 YYYY-MM-DD 再比；認不出的排最舊，不能蓋過有效日期。 */
+export function assessmentDateKey(value: string) {
+  const match = value.trim().match(/^(\d{2,4})[-/.年](\d{1,2})[-/.月](\d{1,2})/);
+  if (!match) return '';
+  const year = Number(match[1]);
+  return `${year < 1911 ? year + 1911 : year}-${match[2].padStart(2, '0')}-${match[3].padStart(2, '0')}`;
+}
+
+export function newestAssessmentFirst(a: { assessedAt: string }, b: { assessedAt: string }) {
+  return assessmentDateKey(b.assessedAt).localeCompare(assessmentDateKey(a.assessedAt));
+}
+
 function asRecord(value: unknown) {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 }
@@ -49,7 +61,7 @@ function includeRecord(record: SoftDeletedRecordFields, options: SoftDeleteNorma
 export function normalizeCdrAssessmentRecords(value: unknown, options: SoftDeleteNormalizeOptions = {}): CdrAssessmentRecord[] {
   if (!Array.isArray(value)) return [];
 
-  const rows = value.flatMap((item) => {
+  const rows = ensureRecordIds(value).flatMap((item) => {
     const record = asRecord(item);
     if (!record) return [];
     const softDeleteFields = readSoftDeleteFields(record);
@@ -60,14 +72,14 @@ export function normalizeCdrAssessmentRecords(value: unknown, options: SoftDelet
     return [{ ...softDeleteFields, assessedAt, level, note }];
   });
 
-  return [...rows].sort((a, b) => b.assessedAt.localeCompare(a.assessedAt));
+  return [...rows].sort(newestAssessmentFirst);
 }
 
 export function normalizeSiteAssessmentRecords(value: unknown, options: SoftDeleteNormalizeOptions = {}): SiteAssessmentRecord[] {
   if (!Array.isArray(value)) return [];
 
   const siteAssessmentValues = new Set<string>(SITE_ASSESSMENT_OPTIONS.map((option) => option.value));
-  const rows = value.flatMap((item) => {
+  const rows = ensureRecordIds(value).flatMap((item) => {
     const record = asRecord(item);
     if (!record) return [];
     const softDeleteFields = readSoftDeleteFields(record);
@@ -78,7 +90,7 @@ export function normalizeSiteAssessmentRecords(value: unknown, options: SoftDele
     return [{ ...softDeleteFields, assessedAt, grade: grade as SiteAssessmentGrade, note }];
   });
 
-  return [...rows].sort((a, b) => b.assessedAt.localeCompare(a.assessedAt));
+  return [...rows].sort(newestAssessmentFirst);
 }
 
 function normalizeNumericRecords<T extends AdlAssessmentRecord | IadlAssessmentRecord>(
@@ -87,7 +99,7 @@ function normalizeNumericRecords<T extends AdlAssessmentRecord | IadlAssessmentR
 ): T[] {
   if (!Array.isArray(value)) return [];
 
-  const rows = value.flatMap((item) => {
+  const rows = ensureRecordIds(value).flatMap((item) => {
     const record = asRecord(item);
     if (!record) return [];
     const softDeleteFields = readSoftDeleteFields(record);
@@ -98,7 +110,7 @@ function normalizeNumericRecords<T extends AdlAssessmentRecord | IadlAssessmentR
     return [{ ...softDeleteFields, assessedAt, score, note } as T];
   });
 
-  return [...rows].sort((a, b) => b.assessedAt.localeCompare(a.assessedAt));
+  return [...rows].sort(newestAssessmentFirst);
 }
 
 export function normalizeAdlAssessmentRecords(value: unknown, options: SoftDeleteNormalizeOptions = {}): AdlAssessmentRecord[] {

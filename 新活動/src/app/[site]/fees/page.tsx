@@ -1,3 +1,4 @@
+import Link from 'next/link';
 import { ChevronDown, FileBarChart, Lock, Unlock, Send } from 'lucide-react';
 import { ExcelDownloadButton, type ExcelSheet } from '@/components/ExcelDownloadButton';
 import { BackLink } from '@/components/BackLink';
@@ -5,6 +6,7 @@ import { getSiteConfig } from '@/config/sites';
 import { prisma } from '@/lib/prisma';
 import {
   QUICK_AUTO_DRIVER_NOTE,
+  findOrphanTransportIncome,
   buildLunchReconciliation,
   isQuickElderTransportTrip,
   stripQuickSystemMarkers,
@@ -22,10 +24,12 @@ import {
   getWelfareStatusLabel,
   isBd03OverQuota,
 } from '@/lib/transport-billing';
-import { formatDate, getMonthRange } from '@/lib/utils';
+import { formatDate, getMonthRange, todayTW } from '@/lib/utils';
+import { getBd03QuotasForMonth } from '@/lib/bd03-quota-server';
 import { MONTHLY_LOCK_SCOPES, canManageMonthlyLocks, formatMonthlyLockScopeLabel } from '@/lib/monthly-lock';
 import { getActiveMonthlyLock } from '@/lib/monthly-lock-server';
-import { requireUser } from '@/lib/session';
+import { BILLING_TX } from '@/lib/billing-lock';
+import { requirePageUser } from '@/lib/session';
 import { createFinance } from '../expense/actions';
 import { getVisibleIncomeCategories } from '@/lib/expense-visibility';
 import { IncomeForm, type IncomeFormState } from './IncomeForm';
@@ -154,6 +158,12 @@ const YUANTA_CATEGORY_TO_CHARGE_FIELD = {
 
 const YUANTA_CHARGE_CATEGORIES = Object.keys(YUANTA_CATEGORY_TO_CHARGE_FIELD);
 
+function sumQuickTransportIncome(records: Array<{ category: string; amount: unknown; description: string | null }>, elderId: string) {
+  return records
+    .filter((record) => record.category === '交通自付額' && extractQuickElderId(record.description) === elderId)
+    .reduce((sum, record) => sum + Number(record.amount || 0), 0);
+}
+
 function createEmptyYuantaCharge(): YuantaCharge {
   return {
     transportFee: 0,
@@ -202,13 +212,18 @@ function buildYuantaChargeRows({
     }
     const field = YUANTA_CATEGORY_TO_CHARGE_FIELD[record.category as keyof typeof YUANTA_CATEGORY_TO_CHARGE_FIELD];
     const charge = chargeMap.get(elderId) ?? createEmptyYuantaCharge();
-    chargeMap.set(elderId, { ...charge, [field]: charge[field] + money(record.amount) });
+    // 逐筆不進位，最後才以每個欄位的合計進位，繳款金額才會和帳上合計一致。
+    chargeMap.set(elderId, { ...charge, [field]: charge[field] + Number(record.amount || 0) });
   }
 
   const rows = [...chargeMap.entries()]
-    .map(([elderId, charge]) => {
+    .map(([elderId, raw]) => {
       const elder = elderMap.get(elderId);
       if (!elder) return null;
+      const charge = Object.fromEntries(
+        // 金額最多兩位小數：先消掉浮點累加誤差（501.4999…），再進位成元。
+        Object.entries(raw).map(([field, amount]) => [field, money(Math.round(amount * 100) / 100)])
+      ) as YuantaCharge;
       const row = {
         elderId,
         code: (elder.bankPaymentCode || elder.caseNumber || '').trim(),
@@ -293,51 +308,63 @@ export default async function FeesPage({
 }) {
   const { site: siteId } = await params;
   const sp = await searchParams;
-  const now = new Date();
-  const defaultMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-  const month = sp.month || defaultMonth;
+  const month = sp.month || todayTW().slice(0, 7);
   const siteName = getSiteConfig(siteId)?.name || '樂智據點';
   const period = periodFromMonth(month);
   const dueDateInput = sp.dueDate || defaultMonthDate(month, 25);
   const graceDateInput = sp.graceDate || defaultMonthDate(month, 30);
   const feeName = (sp.feeName || getDefaultFeeName(siteName)).trim();
-  const message = (sp.message || getDefaultMessage(siteName)).trim();
-  const bankNote = (sp.bankNote || YUANTA_DEFAULT_NOTE).trim();
+  // 使用者清空的通訊欄與備註要維持空白，只有沒帶參數時才用預設文字。
+  const message = (sp.message ?? getDefaultMessage(siteName)).trim();
+  const bankNote = (sp.bankNote ?? YUANTA_DEFAULT_NOTE).trim();
   const bankDueDate = dateToBankText(dueDateInput);
   const bankGraceDate = dateToBankText(graceDateInput);
   const { start, end } = getMonthRange(month);
 
-  const [currentUser, records, elders, driverTrips, monthlyLock, allMealVendors] = await Promise.all([
-    requireUser(),
-    prisma.financeRecord.findMany({
-      where: { siteId, date: { gte: start, lt: end } },
-      orderBy: { date: 'desc' },
-    }),
-    prisma.elder.findMany({
-      where: { siteId, isActive: true },
-      select: {
-        id: true,
-        name: true,
-        caseNumber: true,
-        bankPaymentCode: true,
-        paymentAddress: true,
-        bd03Quota: true,
-        welfareStatus: true,
-      },
-      orderBy: { name: 'asc' },
-    }),
-    prisma.driverTrip.findMany({
-      where: {
-        siteId,
-        date: { gte: start, lt: end },
-        notes: { startsWith: QUICK_AUTO_DRIVER_NOTE },
-      },
-      select: { elderId: true, direction: true, notes: true },
-    }),
-    getActiveMonthlyLock(siteId, month),
-    // 含已停用廠商,確保舊資料的餐費核對仍能還原正確的廠商名稱。
-    prisma.mealVendor.findMany({ where: { siteId }, select: { id: true, name: true } }),
-  ]);
+  const currentUser = await requirePageUser();
+  // 繳款檔把收支、車趟、主檔、額度與月結組成同一個金額：要讀同一個快照，別人剛好在儲存時才不會只算到一半。
+  const { records, siteElders, driverTrips, monthlyLock, allMealVendors, elders, bd03Quotas } = await prisma.$transaction(
+    async (tx) => {
+      const records = await tx.financeRecord.findMany({
+        where: { siteId, date: { gte: start, lt: end } },
+        orderBy: { date: 'desc' },
+      });
+      const siteElders = await tx.elder.findMany({
+        where: { siteId },
+        select: {
+          id: true,
+          isActive: true,
+          name: true,
+          caseNumber: true,
+          bankPaymentCode: true,
+          paymentAddress: true,
+          bd03Quota: true,
+          welfareStatus: true,
+        },
+        orderBy: { name: 'asc' },
+      });
+      const driverTrips = await tx.driverTrip.findMany({
+        where: {
+          siteId,
+          date: { gte: start, lt: end },
+          notes: { startsWith: QUICK_AUTO_DRIVER_NOTE },
+        },
+        select: { elderId: true, direction: true, notes: true, date: true },
+      });
+      const monthlyLock = await getActiveMonthlyLock(siteId, month, undefined, tx);
+      // 含已停用廠商,確保舊資料的餐費核對仍能還原正確的廠商名稱。
+      const allMealVendors = await tx.mealVendor.findMany({ where: { siteId }, select: { id: true, name: true } });
+      // 依當月實際交易與車趟歸戶：本月有紀錄的結案者也要出現在摘要與繳款檔。
+      const billedElderIds = new Set([
+        ...records.map((record) => extractQuickElderId(record.description)),
+        ...driverTrips.map((trip) => trip.elderId),
+      ]);
+      const elders = siteElders.filter((elder) => elder.isActive || billedElderIds.has(elder.id));
+      const bd03Quotas = await getBd03QuotasForMonth(elders, month, tx);
+      return { records, siteElders, driverTrips, monthlyLock, allMealVendors, elders, bd03Quotas };
+    },
+    { ...BILLING_TX, isolationLevel: 'RepeatableRead' }
+  );
   const reconciliationMealSourceLabels = buildReconciliationMealSourceLabels(allMealVendors, siteId);
 
   const income = records
@@ -360,7 +387,11 @@ export default async function FeesPage({
   const bd03Rows = elders
     .map((elder) => {
       const tripCount = bd03TripCounts.get(elder.id) ?? 0;
-      const quota = elder.bd03Quota === null ? null : Number(elder.bd03Quota);
+      // 收支已月結鎖定的月份沿用鎖定當下的額度與身分別；只鎖其他範圍時帳本仍會重算，這裡要跟著現值。
+      const financeLocked = monthlyLock?.scopes.includes('finance') ?? false;
+      const basis = financeLocked ? monthlyLock?.billingBasis?.[elder.id] : undefined;
+      const quota = basis ? basis.quota : bd03Quotas.get(elder.id) ?? null;
+      const welfareStatus = basis ? basis.welfareStatus : elder.welfareStatus;
       const used = calculateBd03QuotaUsage(quota, tripCount, BD03_TRANSPORT_UNIT_FEE);
       const remaining = calculateBd03RemainingQuota(quota, tripCount, BD03_TRANSPORT_UNIT_FEE);
       const isOverQuota = isBd03OverQuota(quota, tripCount, BD03_TRANSPORT_UNIT_FEE);
@@ -374,14 +405,12 @@ export default async function FeesPage({
         tripCount,
         BD03_TRANSPORT_UNIT_FEE
       );
-      const copay = calculateTransportChargeTotal(
-        elder.welfareStatus,
-        quota,
-        tripCount,
-        0,
-        BD03_TRANSPORT_UNIT_FEE
-      );
-      return { elder, tripCount, used, quota, remaining, copay, isOverQuota, fullFareTrips, fullFareAmount };
+      // 舊格式的收支月鎖沒有存計費依據：已結帳的金額以帳上為準，不能拿現值重算。
+      const copay =
+        financeLocked && !basis
+          ? sumQuickTransportIncome(records, elder.id)
+          : calculateTransportChargeTotal(welfareStatus, quota, tripCount, 0, BD03_TRANSPORT_UNIT_FEE);
+      return { elder, welfareStatus, tripCount, used, quota, remaining, copay, isOverQuota, fullFareTrips, fullFareAmount };
     })
     .filter((row) => row.tripCount > 0 || row.quota !== null);
   const bd03TransportFeesByElderId = new Map(
@@ -425,7 +454,11 @@ export default async function FeesPage({
     note: bankNote,
     rows: yuanta.rows,
   });
-  const yuantaCanDownload = yuanta.rows.length > 0 && yuantaErrors.length === 0 && yuanta.unassignedRecords.length === 0;
+  const orphanTransport = findOrphanTransportIncome(records, driverTrips);
+  // 外傭車資直接取收入帳，有殘留就會多收；長者車資依車趟計算，殘留只影響收支帳。
+  const hasOrphanCaregiverFee = orphanTransport.some((record) => record.category === '外傭交通費');
+  const yuantaCanDownload =
+    yuanta.rows.length > 0 && yuantaErrors.length === 0 && yuanta.unassignedRecords.length === 0 && !hasOrphanCaregiverFee;
 
   async function addIncomeAction(
     _prevState: IncomeFormState,
@@ -637,6 +670,28 @@ export default async function FeesPage({
           <SummaryPill label="筆數" value={`${yuanta.rows.length} 筆`} />
           <SummaryPill label="總金額" value={`$${yuanta.rows.reduce((sum, row) => sum + row.total, 0).toLocaleString()}`} />
         </div>
+        {orphanTransport.length > 0 && (
+          <div className="mb-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-base text-amber-800">
+            <p>
+              有 {orphanTransport.length} 筆快速登記交通收入找不到對應車趟
+              {hasOrphanCaregiverFee ? '，其中外傭交通費會讓繳款檔多收，處理前暫停下載' : ''}。
+              請到快速登記該日期，勾回該趟接送並儲存，再取消勾選儲存一次。該週司機已確認薪資而無法勾回時，把該長者任一欄位改一下再改回後儲存。
+            </p>
+            <ul className="mt-1 text-sm">
+              {orphanTransport.map((record) => {
+                const elderName = siteElders.find((elder) => elder.id === extractQuickElderId(record.description))?.name;
+                const date = formatDate(record.date);
+                return (
+                  <li key={record.id}>
+                    <Link href={`/${siteId}/quick?date=${date}`} className="underline">
+                      {date} {elderName} {record.category} ${money(record.amount)}
+                    </Link>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
         {yuanta.unassignedRecords.length > 0 && (
           <div className="mb-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-base text-amber-800">
             有 {yuanta.unassignedRecords.length} 筆收費缺少長者標記，未放入元大上傳檔。請確認是否為手動收入或需重新從快速登記產生。
@@ -716,7 +771,7 @@ export default async function FeesPage({
                 {bd03Rows.map((row) => (
                   <tr key={row.elder.id}>
                     <td className="py-2 font-medium text-gray-800">{row.elder.name}</td>
-                    <td className="text-gray-600">{getWelfareStatusLabel(row.elder.welfareStatus)}</td>
+                    <td className="text-gray-600">{getWelfareStatusLabel(row.welfareStatus)}</td>
                     <td className="text-right text-gray-600">
                       {row.quota === null ? '未設定' : formatCurrency(row.quota)}
                     </td>
@@ -796,7 +851,7 @@ function MonthlyLockPanel({
           {monthlyLock ? (
             <div className="mt-3 rounded-xl bg-indigo-50 px-4 py-3 text-base text-indigo-900">
               <div>鎖定人：{monthlyLock.lockedBy || '未記錄'}</div>
-              <div>鎖定時間：{monthlyLock.createdAt.toISOString().slice(0, 10)}</div>
+              <div>鎖定時間：{todayTW(monthlyLock.createdAt)}</div>
               <div>鎖定範圍：{monthlyLock.scopes.map(formatMonthlyLockScopeLabel).join('、')}</div>
               {monthlyLock.note ? <div>備註：{monthlyLock.note}</div> : null}
             </div>

@@ -1,6 +1,6 @@
 import { BarChart3, CheckCircle2, Clock, TrendingUp } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
-import { normalizeCaregiverBurdenScaleRecords } from '@/lib/elder-care';
+import { mergeCaregiverBurdenHistory, normalizeCaregiverBurdenScaleRecords } from '@/lib/elder-care';
 import { calcBurdenLevel, burdenLevelBadgeClass } from '@/lib/caregiver-burden';
 import { normalizePage, paginateItems } from '@/lib/pagination';
 import { Pagination } from '@/components/Pagination';
@@ -9,6 +9,7 @@ import {
   EmptyTrackingState,
 } from '../ElderTrackingSummary';
 import { GenerateLinkButton } from './GenerateLinkButton';
+import { requirePageUser } from '@/lib/session';
 
 export default async function ElderCaregiverBurdenScalesPage({
   params,
@@ -17,6 +18,7 @@ export default async function ElderCaregiverBurdenScalesPage({
   params: Promise<{ site: string }>;
   searchParams: Promise<{ page?: string }>;
 }) {
+  await requirePageUser();
   const { site: siteId } = await params;
   const requestedPage = normalizePage((await searchParams).page);
   const [elders, onlineSurveys] = await Promise.all([
@@ -32,13 +34,16 @@ export default async function ElderCaregiverBurdenScalesPage({
   ]);
 
   // ── 線上填寫彙整 ──────────────────────────────────────────
-  const submittedSurveys = onlineSurveys.filter((s) => s.submittedAt && s.totalScore !== null);
+  // 「最新」以提交時間為準，不是發出連結的時間。
+  const submittedSurveys = onlineSurveys
+    .filter((s) => s.submittedAt && s.totalScore !== null)
+    .sort((a, b) => b.submittedAt!.getTime() - a.submittedAt!.getTime());
   const pendingSurveys = onlineSurveys.filter((s) => !s.submittedAt);
 
-  // 依長者 id 分組最新已提交的線上量表
-  const latestOnlineByElder = new Map<string, typeof submittedSurveys[0]>();
+  // 依長者 id 分組已提交的線上量表
+  const submittedByElder = new Map<string, typeof submittedSurveys>();
   for (const s of submittedSurveys) {
-    if (!latestOnlineByElder.has(s.elderId)) latestOnlineByElder.set(s.elderId, s);
+    submittedByElder.set(s.elderId, [...(submittedByElder.get(s.elderId) ?? []), s]);
   }
 
   // ── 站內紀錄（舊有 JSON 欄位）+ 線上彙整 ──────────────────
@@ -55,21 +60,14 @@ export default async function ElderCaregiverBurdenScalesPage({
   // ── 長者卡片資料 ──────────────────────────────────────────
   const items = elders
     .map((elder) => {
-      const records = normalizeCaregiverBurdenScaleRecords(elder.caregiverBurdenScales);
-      const latestManual = records[0] || null;
-      const latestOnline = latestOnlineByElder.get(elder.id) || null;
-
-      // 取最新分數（比較日期）
-      const latestRecord =
-        latestManual && latestOnline
-          ? new Date(latestManual.assessedAt) > new Date(latestOnline.submittedAt!)
-            ? { date: latestManual.assessedAt, score: latestManual.score, source: '手動' }
-            : { date: latestOnline.submittedAt!.toISOString().slice(0, 10), score: latestOnline.totalScore!, source: '線上' }
-          : latestManual
-          ? { date: latestManual.assessedAt, score: latestManual.score, source: '手動' }
-          : latestOnline
-          ? { date: latestOnline.submittedAt!.toISOString().slice(0, 10), score: latestOnline.totalScore!, source: '線上' }
-          : null;
+      // 與據點評估頁共用同一個合併：以評估日／提交日（台灣時間）取最新一筆。
+      const latest = mergeCaregiverBurdenHistory(
+        normalizeCaregiverBurdenScaleRecords(elder.caregiverBurdenScales),
+        submittedByElder.get(elder.id) ?? []
+      )[0];
+      const latestRecord = latest
+        ? { date: latest.assessedAt, score: latest.score, source: latest.source === 'online' ? '線上' : '手動' }
+        : null;
 
       const level = latestRecord ? calcBurdenLevel(latestRecord.score) : null;
       const pendingCount = pendingSurveys.filter((s) => s.elderId === elder.id).length;
@@ -228,7 +226,7 @@ export default async function ElderCaregiverBurdenScalesPage({
                   <div>
                     <span className="font-medium">{s.elderName}</span>
                     <span className="ml-2 text-xs text-gray-400">
-                      {s.submittedAt?.toLocaleDateString('zh-TW')}
+                      {s.submittedAt?.toLocaleDateString('zh-TW', { timeZone: 'Asia/Taipei' })}
                     </span>
                   </div>
                   <div className="flex items-center gap-2">

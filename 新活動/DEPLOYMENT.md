@@ -59,6 +59,8 @@
 
 記帳 Channel 只會建立 `line_receipt_drafts` 待確認草稿，不會直接新增正式財務紀錄；正式入帳仍需到後台「LINE 發票草稿」確認。
 
+請在 LINE Developers 為記帳與家屬 Channel 開啟 **Webhook redelivery**：事件處理失敗時系統回 HTTP 500，LINE 才會重送（同一則訊息不會重複建草稿）。失敗事件可在 `/admin/audit` 查 `lineWebhook.event_failed`。
+
 ## Cron 安全要求
 
 `/api/cron/driver-salary` 會依序檢查：

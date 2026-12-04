@@ -3,7 +3,7 @@
 import { useActionState, useState } from 'react';
 import { ClipboardPaste, ExternalLink, TriangleAlert, CheckCircle2 } from 'lucide-react';
 import { SubmitButton } from '@/components/SubmitButton';
-import { CSMS_QP110_URL } from '@/lib/bd03-allocation';
+import { BD03_UNMATCHED_REASON_LABELS, CSMS_QP110_URL } from '@/lib/bd03-allocation';
 import { confirmBd03Import, previewBd03Import } from './import-actions';
 import { initialBd03ImportActionState } from './import-state';
 
@@ -122,7 +122,10 @@ export function Bd03AllocationImporter() {
               <tbody className="divide-y divide-gray-100">
                 {state.preview.map((row, index) => (
                   <tr key={`${row.elderName}-${row.periodLabel}-${row.quotaType}-${index}`}>
-                    <td className="px-3 py-2 font-medium text-gray-800">{row.elderName}</td>
+                    <td className="px-3 py-2 font-medium text-gray-800">
+                      {row.elderName}
+                      {row.isClosed && <span className="ml-1 text-xs text-gray-500">已結案</span>}
+                    </td>
                     <td className="px-3 py-2 text-gray-600">
                       {row.periodLabel}
                       <span className="ml-1 text-xs text-gray-400">({row.rocLabel})</span>
@@ -161,7 +164,7 @@ export function Bd03AllocationImporter() {
             {state.unmatched.map((row, index) => (
               <li key={`${row.name}-${row.periodLabel}-${index}`}>
                 {row.name}｜{row.periodLabel}｜{row.quotaType}｜${row.price.toLocaleString()}｜
-                {row.reason === 'ambiguous' ? '系統有多位同名長者，請改用個案編號比對' : '系統查無此長者'}
+                {BD03_UNMATCHED_REASON_LABELS[row.reason]}
               </li>
             ))}
           </ul>

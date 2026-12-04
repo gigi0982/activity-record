@@ -2,16 +2,14 @@ import { revalidatePath } from 'next/cache';
 import { ChevronDown, Info, Wallet, Trash2, UtensilsCrossed } from 'lucide-react';
 import { prisma } from '@/lib/prisma';
 import { BackLink } from '@/components/BackLink';
-import { requireUser } from '@/lib/session';
+import { requireUser, requirePageUser } from '@/lib/session';
 import { canManageAllExpenseCategories, getVisibleExpenseCategories } from '@/lib/expense-visibility';
-import {
-  calculateCashFlowBalance,
-  getPreviousMonthKey,
-  summarizeCashBalance,
-} from '@/lib/cash-balance';
+import { matchesCashSnapshot, summarizeCashMonth } from '@/lib/cash-balance';
 import { canManageMonthlyLocks } from '@/lib/monthly-lock';
 import { formatDate, getMonthRange, todayTW } from '@/lib/utils';
 import { createFinance, deleteFinance } from './actions';
+import { ActionForm } from '@/components/ActionForm';
+import { returnFormError } from '@/lib/form-error';
 import {
   QUICK_AUTO_CREATED_BY,
   QUICK_AUTO_DRIVER_NOTE,
@@ -26,17 +24,14 @@ export default async function ExpensePage({
   params: Promise<{ site: string }>;
   searchParams: Promise<{ month?: string }>;
 }) {
-  const [{ site: siteId }, sp, user] = await Promise.all([params, searchParams, requireUser()]);
-  const now = new Date();
-  const defaultMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-  const month = sp.month || defaultMonth;
+  const [{ site: siteId }, sp, user] = await Promise.all([params, searchParams, requirePageUser()]);
+  const month = sp.month || todayTW().slice(0, 7);
   const { start, end } = getMonthRange(month);
   const canViewAllExpenses = canManageAllExpenseCategories(user.role);
   const visibleExpenseCategories = getVisibleExpenseCategories(user.role);
   const mealSourceLabels = getQuickMealSourceLabels(siteId);
-  const previousMonth = getPreviousMonthKey(month);
 
-  const [records, driverTrips, mealRecords, previousRecords, currentSnapshot, snapshotHistory, mealVendors] = await Promise.all([
+  const [records, driverTrips, mealRecords, cashRecords, currentSnapshot, snapshotHistory, mealVendors] = await Promise.all([
     prisma.financeRecord.findMany({
       where: {
         siteId,
@@ -71,12 +66,8 @@ export default async function ExpensePage({
       : Promise.resolve([]),
     !canViewAllExpenses
       ? prisma.financeRecord.findMany({
-          where: {
-            siteId,
-            category: { in: visibleExpenseCategories },
-            date: { lt: start },
-          },
-          select: { type: true, amount: true },
+          where: { siteId, category: { in: visibleExpenseCategories } },
+          select: { type: true, amount: true, date: true },
         })
       : Promise.resolve([]),
     !canViewAllExpenses
@@ -163,18 +154,12 @@ export default async function ExpensePage({
     .filter((record) => record.type === 'expense')
     .reduce((sum, record) => sum + Number(record.amount), 0);
   const total = records.reduce((sum, r) => sum + Number(r.amount), 0);
-  // ponytail: zero cash just rolls previous months forward and adds the current month's net change.
-  const openingBalance = canViewAllExpenses
-    ? 0
-    : currentSnapshot
-      ? Number(currentSnapshot.openingBalance)
-      : calculateCashFlowBalance(previousRecords);
-  const cashSummary = canViewAllExpenses
-    ? null
-    : summarizeCashBalance(openingBalance, records);
-  const closingBalance = canViewAllExpenses ? totalIncome - totalExpense : cashSummary!.closingBalance;
+  const cashSummary = canViewAllExpenses ? null : summarizeCashMonth(cashRecords, month);
+  const openingBalance = cashSummary?.openingBalance ?? 0;
+  const closingBalance = cashSummary ? cashSummary.closingBalance : totalIncome - totalExpense;
+  const isSnapshotStale = Boolean(currentSnapshot && cashSummary && !matchesCashSnapshot(currentSnapshot, cashSummary));
   const canSaveSnapshot = !canViewAllExpenses && canManageMonthlyLocks(user.role);
-  const snapshotStatus = currentSnapshot ? `已存 ${currentSnapshot.updatedAt.toLocaleString('zh-TW')}` : '尚未建立';
+  const snapshotStatus = currentSnapshot ? `已存 ${currentSnapshot.updatedAt.toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' })}` : '尚未建立';
 
   async function addAction(formData: FormData) {
     'use server';
@@ -187,30 +172,11 @@ export default async function ExpensePage({
     if (!canManageMonthlyLocks(user.role)) throw new Error('只有管理員可以建立零用金結轉');
     if (canViewAllExpenses) throw new Error('支出總覽不需要建立零用金結轉');
 
-    const livePreviousSnapshot = await prisma.financeMonthSnapshot.findUnique({
-      where: { siteId_month: { siteId, month: previousMonth } },
-      select: { closingBalance: true },
-    });
-    const livePreviousRecords = await prisma.financeRecord.findMany({
-      where: {
-        siteId,
-        category: { in: visibleExpenseCategories },
-        date: { lt: start },
-      },
-      select: { type: true, amount: true },
-    });
-    const liveOpeningBalance = livePreviousSnapshot
-      ? Number(livePreviousSnapshot.closingBalance)
-      : calculateCashFlowBalance(livePreviousRecords);
     const liveRecords = await prisma.financeRecord.findMany({
-      where: {
-        siteId,
-        category: { in: visibleExpenseCategories },
-        date: { gte: start, lt: end },
-      },
-      select: { type: true, amount: true },
+      where: { siteId, category: { in: visibleExpenseCategories } },
+      select: { type: true, amount: true, date: true },
     });
-    const liveSummary = summarizeCashBalance(liveOpeningBalance, liveRecords);
+    const liveSummary = summarizeCashMonth(liveRecords, month);
 
     await prisma.financeMonthSnapshot.upsert({
       where: { siteId_month: { siteId, month } },
@@ -422,6 +388,9 @@ export default async function ExpensePage({
             <div className="col-span-2 rounded-lg border border-emerald-100 bg-emerald-50/60 px-3 py-2 text-xs text-emerald-800 md:col-span-4">
               本月結餘會自動延續到下月：上月結轉 + 本月收入 - 本月支出 = 本月結餘。
               {currentSnapshot ? `（${snapshotStatus}）` : '（尚未建立快照）'}
+              {isSnapshotStale ? (
+                <div className="mt-1 font-semibold text-amber-700">本月快照與目前收支明細不符，請按「更新本月結轉」。</div>
+              ) : null}
             </div>
           </div>
 
@@ -430,7 +399,7 @@ export default async function ExpensePage({
               <div>
                 <h2 className="text-lg font-semibold text-gray-800">零用金月結快照</h2>
                 <p className="mt-1 text-sm text-gray-500">
-                  儲存後，下月會直接沿用這筆結餘；需要重算時再按一次更新即可。
+                  上月結轉依收支明細加總。快照是儲存當下的紀錄，之後補登或刪除明細時，請到標示「需更新」的月份再按一次更新。
                 </p>
               </div>
               {canSaveSnapshot ? (
@@ -468,13 +437,18 @@ export default async function ExpensePage({
                   ) : (
                     snapshotHistory.map((snapshot) => (
                       <tr key={snapshot.month} className="border-b last:border-0">
-                        <td className="py-2 font-medium text-gray-800">{snapshot.month}</td>
+                        <td className="py-2 font-medium text-gray-800">
+                          {snapshot.month}
+                          {matchesCashSnapshot(snapshot, summarizeCashMonth(cashRecords, snapshot.month)) ? null : (
+                            <span className="ml-1 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-700">需更新</span>
+                          )}
+                        </td>
                         <td className="py-2 text-right">${Number(snapshot.openingBalance).toLocaleString()}</td>
                         <td className="py-2 text-right text-emerald-700">${Number(snapshot.incomeTotal).toLocaleString()}</td>
                         <td className="py-2 text-right text-rose-600">${Number(snapshot.expenseTotal).toLocaleString()}</td>
                         <td className="py-2 text-right font-semibold">${Number(snapshot.closingBalance).toLocaleString()}</td>
                         <td className="py-2">{snapshot.createdBy || '系統'}</td>
-                        <td className="py-2 text-gray-500">{snapshot.updatedAt.toLocaleString('zh-TW')}</td>
+                        <td className="py-2 text-gray-500">{snapshot.updatedAt.toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' })}</td>
                       </tr>
                     ))
                   )}
@@ -641,16 +615,16 @@ function ExpenseRecordActions({
       <span className={`font-semibold ${type === 'income' ? 'text-emerald-700' : 'text-rose-600'}`}>
         {type === 'income' ? '+' : '-'}${amount.toLocaleString()}
       </span>
-      <form
+      <ActionForm
         action={async () => {
           'use server';
-          await deleteFinance(siteId, recordId);
+          return returnFormError(() => deleteFinance(siteId, recordId));
         }}
       >
-        <button type="submit" className="p-1 text-red-500 hover:text-red-700">
+        <button type="submit" aria-label="刪除紀錄" className="p-1 text-red-500 hover:text-red-700">
           <Trash2 className="w-4 h-4" />
         </button>
-      </form>
+      </ActionForm>
     </div>
   );
 }

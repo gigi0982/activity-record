@@ -77,9 +77,14 @@ export async function createLineBinding(siteId: string, formData: FormData) {
 export async function deleteLineBinding(siteId: string, id: string) {
   const user = await requireUser();
   guard(siteId, user);
-  const binding = await prisma.lineBinding.findUnique({ where: { id }, select: { siteId: true } });
+  const binding = await prisma.lineBinding.findUnique({ where: { id }, select: { siteId: true, elderId: true, lineUserId: true } });
   if (!binding || binding.siteId !== siteId) throw new Error('LINE 綁定不存在');
-  await prisma.lineBinding.update({ where: { id }, data: { isActive: false } });
+  const { elderId, lineUserId } = binding;
+  // 舊資料可能同一長者與帳號有多列啟用中綁定：只停選到的那列，健康通知照樣送出去。
+  await prisma.$transaction(async (tx) => {
+    await lockLineBinding(tx, lineUserId);
+    await tx.lineBinding.updateMany({ where: { elderId, lineUserId }, data: { isActive: false } });
+  });
   revalidatePath(`/${siteId}/line-settings`);
 }
 

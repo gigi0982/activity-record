@@ -88,4 +88,18 @@ describe('parseLineReceiptText', () => {
     assert.equal(parseLineReceiptText('支出 便當餐費 300元').suggestedCategory, '便當餐費');
     assert.equal(parseLineReceiptText('收入 補助款 300元').suggestedCategory, '補助款');
   });
+
+  // 解析在記帳白名單檢查之前執行，任何人都能傳訊息：一長串空白不能讓比對耗時隨長度三次方成長（5000 字曾卡約 20 秒）。
+  it('一長串空白或換行不會讓解析卡住', () => {
+    const words = ['單價', '每份', '每一本', '合計', '總共', '實付', '付100元', '收現金', '共計 金額'];
+    for (const filler of [' ', '\n', ' \n']) {
+      const started = Date.now();
+      for (const word of words) {
+        const long = parseLineReceiptText(`支出 材料 ${word}${filler.repeat(2500)}x`);
+        assert.deepEqual(long, parseLineReceiptText(`支出 材料 ${word}${filler}x`));
+      }
+      assert.ok(Date.now() - started < 1000, `${JSON.stringify(filler)} 耗時 ${Date.now() - started} ms`);
+    }
+    assert.equal(amount('支出 材料 單價   50元，合計   300元'), 300);
+  });
 });

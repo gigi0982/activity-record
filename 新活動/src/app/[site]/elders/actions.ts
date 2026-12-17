@@ -16,7 +16,10 @@ import {
   uploadToSupabaseStorage,
 } from '@/lib/supabase-storage';
 import { canAccessSite } from '@/lib/auth';
-import { parseWelfareStatus } from '@/lib/transport-billing';
+import { parseWelfareStatus, resolveWelfareStatusAsOf, normalizeWelfareStatusHistory, type WelfareStatusChange } from '@/lib/transport-billing';
+import { todayTW } from '@/lib/utils';
+import { getActiveMonthlyLock } from '@/lib/monthly-lock-server';
+import { recalcMonthTransportCharges } from '@/lib/transport-recalc';
 import { archiveClosureRecord, buildClosureReason, archiveServicePeriod } from '@/lib/elder-closure';
 import { ELDER_MASTER_STALE_MESSAGE, elderMasterVersion } from '@/lib/elder-master';
 import { parseInterestValues } from '@/lib/elder-interests';
@@ -173,6 +176,40 @@ async function parseSignedDocumentPhotos(formData: FormData) {
     }
   }
   return stored;
+}
+
+const DAY_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** 身份別切換紀錄：整列空白當作使用者加了又拿掉，略過；其他列身份別與生效日期為必填。 */
+function parseWelfareStatusHistory(formData: FormData): WelfareStatusChange[] {
+  const ids = getFormValueList(formData, 'welfareHistoryId');
+  const statuses = getFormValueList(formData, 'welfareHistoryStatus');
+  const effectiveFroms = getFormValueList(formData, 'welfareHistoryEffectiveFrom');
+  const notes = getFormValueList(formData, 'welfareHistoryNote');
+  const rowCount = Math.max(ids.length, statuses.length, effectiveFroms.length, notes.length);
+
+  const rows: WelfareStatusChange[] = [];
+  for (let index = 0; index < rowCount; index += 1) {
+    const status = statuses[index] || '';
+    const effectiveFrom = effectiveFroms[index] || '';
+    const note = notes[index] || '';
+    if (!status && !effectiveFrom && !note) continue;
+
+    if (!effectiveFrom || !DAY_KEY_RE.test(effectiveFrom)) {
+      throw new Error(`身份別切換紀錄第 ${index + 1} 筆生效日期為必填`);
+    }
+    const parsedStatus = parseWelfareStatus(status || null);
+    if (!parsedStatus) throw new Error(`身份別切換紀錄第 ${index + 1} 筆身份別為必填`);
+
+    rows.push({
+      id: ids[index] || crypto.randomUUID(),
+      status: parsedStatus,
+      effectiveFrom,
+      note: note.trim(),
+      recordedAt: new Date().toISOString(),
+    });
+  }
+  return rows;
 }
 
 function parseNpiqAssessments(formData: FormData) {
@@ -745,6 +782,12 @@ export async function updateElder(siteId: string, elderId: string, formData: For
     const intakeDate = parseOptionalDate(formData, 'intakeDate', '收案日期');
     // 返案會覆寫收案日與結案資料：原服務期間另外保留，過去月份的報表才不會漏人。
     const serviceHistory = archiveServicePeriod(existing, { intakeDate, closureDate });
+    const welfareStatusHistory = parseWelfareStatusHistory(formData);
+    // 身份別欄位存「今天適用」的值：有切換紀錄時以紀錄為準，讓畫面重新整理後和記帳用的值一致。
+    const nextWelfareStatus = resolveWelfareStatusAsOf(parseWelfareStatus(formData.get('welfareStatus')), welfareStatusHistory, todayTW());
+    const welfareStatusChanged =
+      nextWelfareStatus !== (existing.welfareStatus ?? null) ||
+      JSON.stringify(welfareStatusHistory) !== JSON.stringify(normalizeWelfareStatusHistory(existing.welfareStatusHistory));
 
     await tx.elder.update({
       where: { id: elderId },
@@ -764,7 +807,8 @@ export async function updateElder(siteId: string, elderId: string, formData: For
         caseSource: String(formData.get('caseSource') || '').trim() || null,
         followUpHospital: String(formData.get('followUpHospital') || '').trim() || null,
         bd03Quota: parseOptionalDecimal(formData, 'bd03Quota', 'BD03額度'),
-        welfareStatus: parseWelfareStatus(formData.get('welfareStatus')),
+        welfareStatus: nextWelfareStatus,
+        welfareStatusHistory,
         staticInterests: parseInterestValues(formData, 'staticInterests', 'staticInterestsOther'),
         dynamicInterests: parseInterestValues(formData, 'dynamicInterests', 'dynamicInterestsOther'),
         feeOverrides: getFeeOverrides(formData),
@@ -779,10 +823,20 @@ export async function updateElder(siteId: string, elderId: string, formData: For
             : Prisma.JsonNull,
       },
     });
+
+    // 身份別真的變了：當月若已登記過的交通自付額要跟著換，不是只有之後新登記的才對；
+    // 已鎖定的月份維持凍結（不在這裡重算），之後解鎖重算會依切換紀錄正確分段。
+    if (welfareStatusChanged) {
+      const month = todayTW().slice(0, 7);
+      if (!(await getActiveMonthlyLock(siteId, month, 'finance', tx))) {
+        await recalcMonthTransportCharges(tx, siteId, month);
+      }
+    }
   }, BILLING_TX);
 
   revalidatePath(`/${siteId}/elders`);
   revalidatePath(`/${siteId}/elders/${elderId}`);
+  revalidatePath(`/${siteId}/fees`);
 }
 
 export async function uploadElderSignedDocument(siteId: string, elderId: string, formData: FormData) {

@@ -38,6 +38,59 @@ export function getWelfareCopayRate(value: unknown) {
   return WELFARE_STATUS_OPTIONS.find((option) => option.value === normalized)?.copayRate ?? 0.16;
 }
 
+/** 身份別切換紀錄：一筆代表「從 effectiveFrom 這天起算，身份別變成 status」。 */
+export type WelfareStatusChange = {
+  id: string;
+  status: WelfareStatus;
+  effectiveFrom: string; // 'YYYY-MM-DD'
+  note: string;
+  recordedAt: string;
+};
+
+const DAY_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Date → 'YYYY-MM-DD'，固定用 UTC 欄位，不受執行機器時區影響（DB 的 @db.Date 本來就是 UTC 午夜）。 */
+export function dateToDayKey(date: Date) {
+  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}-${String(
+    date.getUTCDate()
+  ).padStart(2, '0')}`;
+}
+
+export function normalizeWelfareStatusHistory(value: unknown): WelfareStatusChange[] {
+  if (!Array.isArray(value)) return [];
+  const rows: WelfareStatusChange[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== 'object') continue;
+    const row = item as Record<string, unknown>;
+    if (typeof row.id !== 'string' || typeof row.effectiveFrom !== 'string' || !DAY_KEY_RE.test(row.effectiveFrom)) {
+      continue;
+    }
+    if (!WELFARE_STATUS_VALUES.has(row.status as WelfareStatus)) continue;
+    rows.push({
+      id: row.id,
+      status: row.status as WelfareStatus,
+      effectiveFrom: row.effectiveFrom,
+      note: typeof row.note === 'string' ? row.note : '',
+      recordedAt: typeof row.recordedAt === 'string' ? row.recordedAt : '',
+    });
+  }
+  return rows.sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom));
+}
+
+/**
+ * dayKey 當天適用的身份別：history 裡找生效日 <= dayKey 的最後一筆；
+ * 沒有任何一筆生效日 <= dayKey（含完全沒有紀錄）時，用 legacyStatus（欄位目前值）當作一直適用。
+ */
+export function resolveWelfareStatusAsOf(
+  legacyStatus: unknown,
+  history: WelfareStatusChange[] | null | undefined,
+  dayKey: string
+) {
+  const applicable = (history ?? []).filter((row) => row.effectiveFrom <= dayKey);
+  const latest = applicable.at(-1);
+  return normalizeWelfareStatus(latest ? latest.status : legacyStatus);
+}
+
 export function calculateTransportCopay(value: unknown, unitFee = BD03_TRANSPORT_UNIT_FEE) {
   return Math.floor(unitFee * getWelfareCopayRate(value));
 }
@@ -194,6 +247,8 @@ export function buildTransportChargeLine(input: {
 export function recalcLaterTransportCharges(input: {
   elderName: string;
   welfareStatus: unknown;
+  /** 選填：身份別切換紀錄，每一趟依它自己的日期找當天適用的身份別；不給就跟以前一樣全部用 welfareStatus。 */
+  welfareStatusHistory?: WelfareStatusChange[] | null;
   quota: number | null;
   tripsBefore: number;
   trips: { date: string; direction: TransportDirection }[];
@@ -210,11 +265,32 @@ export function recalcLaterTransportCharges(input: {
       elderName: input.elderName,
       direction: trip.direction,
       marker: input.markerFor(trip.direction),
-      welfareStatus: input.welfareStatus,
+      welfareStatus: resolveWelfareStatusAsOf(input.welfareStatus, input.welfareStatusHistory, trip.date),
       quota: input.quota,
       previousTripCount: input.tripsBefore + index,
     }),
   }));
+}
+
+/**
+ * 月結報表用：一個月的每一趟各自依當天的身份別算自付額再加總，
+ * 不是「總趟數 × 單一身份別」— 同月中間切換身份別時兩種算法會不一樣。
+ */
+export function calculateTransportChargeTotalByTrip(input: {
+  welfareStatus: unknown;
+  welfareStatusHistory?: WelfareStatusChange[] | null;
+  quota: number | null;
+  tripDates: string[];
+  baseTripCount?: number;
+  unitFee?: number;
+}) {
+  const unitFee = input.unitFee ?? BD03_TRANSPORT_UNIT_FEE;
+  const baseTripCount = input.baseTripCount ?? 0;
+  const ordered = [...input.tripDates].sort();
+  return ordered.reduce((total, dateText, index) => {
+    const status = resolveWelfareStatusAsOf(input.welfareStatus, input.welfareStatusHistory, dateText);
+    return total + calculateTransportChargeForTrip(status, input.quota, baseTripCount + index, unitFee);
+  }, 0);
 }
 
 export function formatCurrency(value: number) {

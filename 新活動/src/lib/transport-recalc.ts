@@ -3,7 +3,7 @@ import { getBd03QuotasForMonth } from '@/lib/bd03-quota-server';
 import type { MonthlyBillingBasis } from '@/lib/monthly-lock';
 import { getActiveMonthlyLock } from '@/lib/monthly-lock-server';
 import { QUICK_AUTO_CREATED_BY, QUICK_AUTO_DRIVER_NOTE, isQuickElderTransportTrip, quickMarker } from '@/lib/quick-registration';
-import { recalcLaterTransportCharges } from '@/lib/transport-billing';
+import { recalcLaterTransportCharges, normalizeWelfareStatusHistory } from '@/lib/transport-billing';
 import { formatDate, getMonthRange } from '@/lib/utils';
 
 type MonthQuota = { elderId: string; siteId: string; month: string; quota: number | null };
@@ -36,7 +36,10 @@ export async function recalcChangedTransportCharges(tx: Prisma.TransactionClient
   for (const { elderId, siteId, month, quota: oldQuota } of before) {
     const quota = await quotaOf(tx, elderId, month);
     if (quota === oldQuota) continue;
-    const elder = await tx.elder.findUniqueOrThrow({ where: { id: elderId }, select: { name: true, welfareStatus: true } });
+    const elder = await tx.elder.findUniqueOrThrow({
+      where: { id: elderId },
+      select: { name: true, welfareStatus: true, welfareStatusHistory: true },
+    });
     if (await getActiveMonthlyLock(siteId, month, 'finance', tx)) {
       lockedMonths.push(`${elder.name} ${month}`);
       continue;
@@ -61,13 +64,14 @@ export async function recalcMonthTransportCharges(
     where: {
       driverTrips: { some: { siteId, date: { gte: range.start, lt: range.end }, notes: { startsWith: QUICK_AUTO_DRIVER_NOTE } } },
     },
-    select: { id: true, name: true, welfareStatus: true },
+    select: { id: true, name: true, welfareStatus: true, welfareStatusHistory: true },
   });
   for (const rider of riders) {
     const frozen = basis[rider.id];
+    // 鎖定當下只凍結了單一身份別，沒有逐日紀錄：沿用鎖定時的做法，不補切換歷史。
     await recalcElderMonth(
       tx,
-      frozen ? { ...rider, welfareStatus: frozen.welfareStatus } : rider,
+      frozen ? { ...rider, welfareStatus: frozen.welfareStatus, welfareStatusHistory: null } : rider,
       siteId,
       month,
       frozen ? frozen.quota : await quotaOf(tx, rider.id, month)
@@ -78,7 +82,7 @@ export async function recalcMonthTransportCharges(
 /** 依指定額度重算一位長者一個月的快速登記交通自付額（金額與說明），回傳改到的筆數。 */
 async function recalcElderMonth(
   tx: Prisma.TransactionClient,
-  elder: { id: string; name: string; welfareStatus: string | null },
+  elder: { id: string; name: string; welfareStatus: string | null; welfareStatusHistory?: unknown },
   siteId: string,
   month: string,
   quota: number | null
@@ -98,6 +102,7 @@ async function recalcElderMonth(
   const lines = recalcLaterTransportCharges({
     elderName: elder.name,
     welfareStatus: elder.welfareStatus,
+    welfareStatusHistory: normalizeWelfareStatusHistory(elder.welfareStatusHistory),
     quota,
     tripsBefore: 0,
     trips: trips.flatMap((trip) =>

@@ -14,6 +14,11 @@ import {
   getBd03SubsidizedTripLimit,
   recalcLaterTransportCharges,
   isBd03OverQuota,
+  dateToDayKey,
+  normalizeWelfareStatusHistory,
+  resolveWelfareStatusAsOf,
+  calculateTransportChargeTotalByTrip,
+  type WelfareStatusChange,
 } from './transport-billing';
 
 describe('transport billing copay', () => {
@@ -112,5 +117,106 @@ describe('補登較早車趟後重排後續自付額', () => {
   it('說明文字格式與原本快速登記相同', () => {
     const line = buildTransportChargeLine({ dateText: '2026-11-02', elderName: '甲', direction: 'dropoff', marker: '[m]', welfareStatus: 'general', quota: null, previousTripCount: 0 });
     assert.equal(line.description, '2026-11-02 甲 回程交通自付額：BD03 $115 × 一般戶 16% = $18；本月已扣 $0，BD03額度未設定 [m]');
+  });
+});
+
+describe('身份別切換時間點（resolveWelfareStatusAsOf）', () => {
+  const history: WelfareStatusChange[] = [
+    { id: 'a', status: 'mid_low', effectiveFrom: '2026-12-10', note: '', recordedAt: '' },
+    { id: 'b', status: 'low_income', effectiveFrom: '2026-12-20', note: '', recordedAt: '' },
+  ];
+
+  it('沒有任何紀錄時，一律用舊欄位（相容既有資料，行為不變）', () => {
+    assert.equal(resolveWelfareStatusAsOf('mid_low', [], '2026-01-01'), 'mid_low');
+    assert.equal(resolveWelfareStatusAsOf('mid_low', null, '2026-01-01'), 'mid_low');
+    assert.equal(resolveWelfareStatusAsOf(null, undefined, '2026-01-01'), 'general');
+  });
+
+  it('切換日之前，用切換日之前最後生效的身份別（第一筆之前用舊欄位）', () => {
+    assert.equal(resolveWelfareStatusAsOf('general', history, '2026-12-09'), 'general');
+  });
+
+  it('切換當天就生效', () => {
+    assert.equal(resolveWelfareStatusAsOf('general', history, '2026-12-10'), 'mid_low');
+    assert.equal(resolveWelfareStatusAsOf('general', history, '2026-12-19'), 'mid_low');
+    assert.equal(resolveWelfareStatusAsOf('general', history, '2026-12-20'), 'low_income');
+  });
+
+  it('不管舊欄位現在是什麼，只要日期落在歷史紀錄區間內就不理會舊欄位', () => {
+    // 舊欄位目前被改成 low_income（例如今天剛切換），但查 12/15 那天時仍是 mid_low。
+    assert.equal(resolveWelfareStatusAsOf('low_income', history, '2026-12-15'), 'mid_low');
+  });
+
+  it('normalizeWelfareStatusHistory 會濾掉格式錯誤的項目並依生效日排序', () => {
+    const parsed = normalizeWelfareStatusHistory([
+      { id: 'y', status: 'low_income', effectiveFrom: '2026-12-20', note: '', recordedAt: '' },
+      { id: 'x', status: 'mid_low', effectiveFrom: '2026-12-10', note: '社會局公文', recordedAt: '2026-12-18T00:00:00.000Z' },
+      { id: 'z', status: 'not-a-status', effectiveFrom: '2026-12-01', note: '', recordedAt: '' }, // 身份別格式錯誤，濾掉
+      { id: 'w', effectiveFrom: 'not-a-date', status: 'general', note: '', recordedAt: '' }, // 日期格式錯誤，濾掉
+      'garbage',
+      null,
+    ]);
+    assert.deepEqual(parsed.map((row) => row.id), ['x', 'y']);
+    assert.equal(parsed[0].note, '社會局公文');
+  });
+
+  it('normalizeWelfareStatusHistory 遇到非陣列值回傳空陣列', () => {
+    assert.deepEqual(normalizeWelfareStatusHistory(null), []);
+    assert.deepEqual(normalizeWelfareStatusHistory('junk'), []);
+  });
+
+  it('dateToDayKey 用 UTC 欄位轉換，不受時區影響', () => {
+    assert.equal(dateToDayKey(new Date('2026-12-01T00:00:00.000Z')), '2026-12-01');
+    assert.equal(dateToDayKey(new Date('2026-01-05T23:00:00.000Z')), '2026-01-05');
+  });
+
+  it('recalcLaterTransportCharges 沒給 welfareStatusHistory 時行為不變', () => {
+    const rows = recalcLaterTransportCharges({
+      elderName: '甲',
+      welfareStatus: 'general',
+      quota: null,
+      tripsBefore: 0,
+      trips: [{ date: '2026-12-01', direction: 'pickup' }],
+      markerFor: () => '[m]',
+    });
+    assert.deepEqual(rows.map((r) => r.amount), [18]);
+  });
+
+  it('recalcLaterTransportCharges 給了歷史紀錄時，同一批車趟依各自日期分別算', () => {
+    const rows = recalcLaterTransportCharges({
+      elderName: '甲',
+      welfareStatus: 'general',
+      welfareStatusHistory: history,
+      quota: null,
+      tripsBefore: 0,
+      trips: [
+        { date: '2026-12-09', direction: 'pickup' }, // 切換前：一般戶
+        { date: '2026-12-10', direction: 'pickup' }, // 切換當天：中低收入戶
+        { date: '2026-12-20', direction: 'pickup' }, // 第二次切換：低收入戶
+      ],
+      markerFor: () => '[m]',
+    });
+    assert.deepEqual(rows.map((r) => r.amount), [18, 5, 0]);
+  });
+
+  it('calculateTransportChargeTotalByTrip：同月切換身份別，每趟各算各的再加總', () => {
+    const total = calculateTransportChargeTotalByTrip({
+      welfareStatus: 'general',
+      welfareStatusHistory: history,
+      quota: null,
+      tripDates: ['2026-12-09', '2026-12-10', '2026-12-19', '2026-12-20'],
+    });
+    // 18（切換前）+ 5 + 5（切換後，中低收入戶）+ 0（第二次切換，低收入戶）
+    assert.equal(total, 18 + 5 + 5 + 0);
+  });
+
+  it('calculateTransportChargeTotalByTrip：和 calculateTransportChargeTotal 在沒有切換時結果一致', () => {
+    const byTrip = calculateTransportChargeTotalByTrip({
+      welfareStatus: 'mid_low',
+      quota: 300,
+      tripDates: ['2026-12-01', '2026-12-02', '2026-12-03'],
+    });
+    const bulk = calculateTransportChargeTotal('mid_low', 300, 3, 0, BD03_TRANSPORT_UNIT_FEE);
+    assert.equal(byTrip, bulk);
   });
 });

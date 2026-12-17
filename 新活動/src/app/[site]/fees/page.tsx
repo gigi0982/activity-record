@@ -20,6 +20,8 @@ import {
   calculateBd03QuotaUsage,
   calculateBd03RemainingQuota,
   calculateTransportChargeTotal,
+  calculateTransportChargeTotalByTrip,
+  normalizeWelfareStatusHistory,
   formatCurrency,
   getWelfareStatusLabel,
   isBd03OverQuota,
@@ -340,6 +342,7 @@ export default async function FeesPage({
           paymentAddress: true,
           bd03Quota: true,
           welfareStatus: true,
+          welfareStatusHistory: true,
         },
         orderBy: { name: 'asc' },
       });
@@ -384,6 +387,7 @@ export default async function FeesPage({
     target[r.category] = (target[r.category] || 0) + Number(r.amount);
   }
   const bd03TripCounts = countBd03Trips(driverTrips);
+  const bd03TripDates = bd03TripDatesByElder(driverTrips);
   const bd03Rows = elders
     .map((elder) => {
       const tripCount = bd03TripCounts.get(elder.id) ?? 0;
@@ -391,6 +395,7 @@ export default async function FeesPage({
       const financeLocked = monthlyLock?.scopes.includes('finance') ?? false;
       const basis = financeLocked ? monthlyLock?.billingBasis?.[elder.id] : undefined;
       const quota = basis ? basis.quota : bd03Quotas.get(elder.id) ?? null;
+      // 鎖定快照只有單一身份別；沒鎖定時顯示「現在」的身份別（逐日計費見下面的 copay）。
       const welfareStatus = basis ? basis.welfareStatus : elder.welfareStatus;
       const used = calculateBd03QuotaUsage(quota, tripCount, BD03_TRANSPORT_UNIT_FEE);
       const remaining = calculateBd03RemainingQuota(quota, tripCount, BD03_TRANSPORT_UNIT_FEE);
@@ -406,10 +411,19 @@ export default async function FeesPage({
         BD03_TRANSPORT_UNIT_FEE
       );
       // 舊格式的收支月鎖沒有存計費依據：已結帳的金額以帳上為準，不能拿現值重算。
+      // 沒鎖定時依每一趟實際日期分別算身份別再加總：同月中間切換身份別時，兩種算法會不一樣。
       const copay =
         financeLocked && !basis
           ? sumQuickTransportIncome(records, elder.id)
-          : calculateTransportChargeTotal(welfareStatus, quota, tripCount, 0, BD03_TRANSPORT_UNIT_FEE);
+          : basis
+            ? calculateTransportChargeTotal(welfareStatus, quota, tripCount, 0, BD03_TRANSPORT_UNIT_FEE)
+            : calculateTransportChargeTotalByTrip({
+                welfareStatus: elder.welfareStatus,
+                welfareStatusHistory: normalizeWelfareStatusHistory(elder.welfareStatusHistory),
+                quota,
+                tripDates: bd03TripDates.get(elder.id) ?? [],
+                unitFee: BD03_TRANSPORT_UNIT_FEE,
+              });
       return { elder, welfareStatus, tripCount, used, quota, remaining, copay, isOverQuota, fullFareTrips, fullFareAmount };
     })
     .filter((row) => row.tripCount > 0 || row.quota !== null);
@@ -819,6 +833,29 @@ function countBd03Trips(
     }
   }
   return tripCounts;
+}
+
+/** 和 countBd03Trips 篩選條件相同，但留下每一趟的日期，供逐日計費使用。 */
+function bd03TripDatesByElder(
+  trips: {
+    elderId: string | null;
+    direction: string;
+    notes: string | null;
+    date: Date;
+  }[]
+) {
+  const tripDates = new Map<string, string[]>();
+  for (const trip of trips) {
+    if (!trip.elderId) continue;
+    if (trip.direction === 'pickup' || trip.direction === 'dropoff') {
+      if (isQuickElderTransportTrip(trip.notes, trip.elderId, trip.direction)) {
+        const dates = tripDates.get(trip.elderId) ?? [];
+        dates.push(formatDate(trip.date));
+        tripDates.set(trip.elderId, dates);
+      }
+    }
+  }
+  return tripDates;
 }
 
 function MonthlyLockPanel({

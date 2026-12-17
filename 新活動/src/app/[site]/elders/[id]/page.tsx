@@ -4,7 +4,8 @@ import { FileSignature } from 'lucide-react';
 import { ELDER_CLOSURE_REASON_OPTIONS, pastServicePeriods, splitClosureReason } from '@/lib/elder-closure';
 import { BackLink } from '@/components/BackLink';
 import { prisma } from '@/lib/prisma';
-import { WELFARE_STATUS_OPTIONS } from '@/lib/transport-billing';
+import { WELFARE_STATUS_OPTIONS, normalizeWelfareStatusHistory } from '@/lib/transport-billing';
+import { WelfareStatusHistoryFields } from './WelfareStatusHistoryFields';
 import { SubmitButton } from '@/components/SubmitButton';
 import { formatDateInput } from '@/lib/date-utils';
 import { getCertificateReminder } from '@/lib/elder-support';
@@ -329,6 +330,8 @@ export default async function EditElderPage({
                     </select>
                 </div>
               </div>
+
+              <WelfareStatusHistoryFields history={normalizeWelfareStatusHistory(elder.welfareStatusHistory)} />
 
               <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
                 若是正常結案，請填寫<strong>結案日期、結案原因、結案備註</strong>；刪除申請只保留給誤建 / 誤植個案。

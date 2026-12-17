@@ -30,7 +30,7 @@ import { requireUser } from '@/lib/session';
 import { buildQuickMealSourceLabels, buildReconciliationMealSourceLabels } from '@/lib/meal-vendors';
 import { assertDateNotMonthlyLocked } from '@/lib/monthly-lock-server';
 import { getBd03QuotasForMonth } from '@/lib/bd03-quota-server';
-import { buildTransportChargeLine, recalcLaterTransportCharges } from '@/lib/transport-billing';
+import { buildTransportChargeLine, recalcLaterTransportCharges, normalizeWelfareStatusHistory, resolveWelfareStatusAsOf } from '@/lib/transport-billing';
 import { syncDriverDailyExpense } from '@/lib/driver-expense';
 import { BILLING_TX, isDriverWeekConfirmed } from '@/lib/billing-lock';
 import { loadQuickDay } from '@/lib/quick-day';
@@ -328,6 +328,7 @@ export async function saveQuickAttendance(siteId: string, formData: FormData) {
       feeOverrides: true,
       bd03Quota: true,
       welfareStatus: true,
+      welfareStatusHistory: true,
     },
   });
 
@@ -509,6 +510,7 @@ export async function saveQuickAttendance(siteId: string, formData: FormData) {
       }
 
       const bd03Quota = bd03Quotas.get(elder.id) ?? null;
+      const welfareStatusHistory = normalizeWelfareStatusHistory(elder.welfareStatusHistory);
       let plannedBd03TripCount = 0;
       const transportCharge = (direction: 'pickup' | 'dropoff') => {
         const line = buildTransportChargeLine({
@@ -516,7 +518,7 @@ export async function saveQuickAttendance(siteId: string, formData: FormData) {
           elderName: elder.name,
           direction,
           marker: quickMarker(elder.id, direction),
-          welfareStatus: elder.welfareStatus,
+          welfareStatus: resolveWelfareStatusAsOf(elder.welfareStatus, welfareStatusHistory, dateText),
           quota: bd03Quota,
           previousTripCount: (monthlyBd03TripCounts.get(elder.id) ?? 0) + plannedBd03TripCount,
         });
@@ -683,6 +685,7 @@ export async function saveQuickAttendance(siteId: string, formData: FormData) {
       const recalculated = recalcLaterTransportCharges({
         elderName: elder.name,
         welfareStatus: elder.welfareStatus,
+        welfareStatusHistory: normalizeWelfareStatusHistory(elder.welfareStatusHistory),
         quota: bd03Quotas.get(elder.id) ?? null,
         tripsBefore: (monthlyBd03TripCounts.get(elder.id) ?? 0) + (plannedElderTrips.get(elder.id) ?? 0),
         trips,

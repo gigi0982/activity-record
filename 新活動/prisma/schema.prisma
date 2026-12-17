@@ -160,6 +160,8 @@ model Elder {
   followUpHospital      String?              @map("follow_up_hospital")
   bd03Quota             Decimal?             @map("bd03_quota") @db.Decimal(10, 2)
   welfareStatus         String?              @map("welfare_status")
+  // 身份別切換紀錄（每筆含生效日期）；沒有紀錄的舊資料就以 welfareStatus 當作一直適用。
+  welfareStatusHistory  Json?                @map("welfare_status_history")
   staticInterests       String[]             @default([]) @map("static_interests")
   dynamicInterests      String[]             @default([]) @map("dynamic_interests")
   emergencyContact      Json?                @map("emergency_contact")

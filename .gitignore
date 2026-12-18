@@ -51,3 +51,8 @@ server/uploads/
 # Temporary files
 tmp/
 temp/
+# Session / agent workspaces
+.agent/
+.claude/
+
+.vercel

@@ -1,1 +1,16 @@
-{"projectId":"prj_q49ph9CHhw4LMrF0qZ7xKQIWTQVN","orgId":"team_CaR9NDIYryuMudeANgmV4XBK","projectName":"activity-record"}
+{
+  "projectId": "prj_He1W8oaGwQyqUOvi0S2NTVKy2wP3",
+  "orgId": "team_5JhpaILRmgT73hyflg123SFq",
+  "projectName": "new-activity-nine",
+  "settings": {
+    "createdAt": 1777164866737,
+    "framework": "nextjs",
+    "devCommand": null,
+    "installCommand": "npm install",
+    "buildCommand": "prisma generate && next build --webpack",
+    "outputDirectory": ".next",
+    "rootDirectory": "新活動",
+    "directoryListing": false,
+    "nodeVersion": "24.x"
+  }
+}

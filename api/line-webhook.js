@@ -520,6 +520,131 @@ export default async function handler(req, res) {
             });
         }
 
+        // ========== 司機工作指派通知 ==========
+        if (action === 'assign-driver') {
+            const { userId: driverUserId, driverName, location, fee, details, date } = req.body;
+            if (!driverUserId) return res.status(400).json({ error: '缺少 userId' });
+            if (!location)     return res.status(400).json({ error: '缺少工作據點 (location)' });
+
+            const today = date || new Date().toLocaleDateString('zh-TW', { year: 'numeric', month: '2-digit', day: '2-digit' });
+            const detailLines = (details || '').split('\n').filter(Boolean);
+
+            const assignCard = {
+                type: 'flex',
+                altText: `🚗 工作指派通知 - ${location}`,
+                contents: {
+                    type: 'bubble',
+                    size: 'mega',
+                    header: {
+                        type: 'box',
+                        layout: 'vertical',
+                        backgroundColor: '#27AE60',
+                        paddingAll: '20px',
+                        contents: [
+                            { type: 'text', text: '🚗 工作指派通知', color: '#FFFFFF', size: 'lg', weight: 'bold' },
+                            { type: 'text', text: `指派日期：${today}`, color: '#D5F5E3', size: 'xs', margin: 'xs' }
+                        ]
+                    },
+                    body: {
+                        type: 'box',
+                        layout: 'vertical',
+                        spacing: 'sm',
+                        paddingAll: '20px',
+                        contents: [
+                            ...(driverName ? [{
+                                type: 'box', layout: 'horizontal',
+                                contents: [
+                                    { type: 'text', text: '👤 司機', size: 'sm', color: '#555555', flex: 2 },
+                                    { type: 'text', text: driverName, size: 'sm', color: '#333333', weight: 'bold', flex: 5, wrap: true }
+                                ]
+                            }] : []),
+                            {
+                                type: 'box', layout: 'horizontal', margin: 'sm',
+                                contents: [
+                                    { type: 'text', text: '📍 據點', size: 'sm', color: '#555555', flex: 2 },
+                                    { type: 'text', text: location, size: 'sm', color: '#333333', weight: 'bold', flex: 5, wrap: true }
+                                ]
+                            },
+                            {
+                                type: 'box', layout: 'horizontal', margin: 'sm',
+                                contents: [
+                                    { type: 'text', text: '💰 費用', size: 'sm', color: '#555555', flex: 2 },
+                                    { type: 'text', text: fee ? `NT$ ${fee}` : '待確認', size: 'sm', color: '#E74C3C', weight: 'bold', flex: 5 }
+                                ]
+                            },
+                            { type: 'separator', margin: 'md' },
+                            { type: 'text', text: '📝 工作明細', size: 'sm', color: '#333333', weight: 'bold', margin: 'md' },
+                            ...(detailLines.length > 0
+                                ? detailLines.map((line, i) => ({ type: 'text', text: `• ${line}`, size: 'sm', color: '#555555', wrap: true, margin: i === 0 ? 'sm' : 'xs' }))
+                                : [{ type: 'text', text: '管理員尚未填寫明細', size: 'sm', color: '#AAAAAA', margin: 'sm' }])
+                        ]
+                    },
+                    footer: {
+                        type: 'box',
+                        layout: 'vertical',
+                        paddingAll: '16px',
+                        spacing: 'sm',
+                        contents: [
+                            { type: 'button', action: { type: 'message', label: '✅ 確認收到', text: '我已確認收到工作指派' }, style: 'primary', color: '#27AE60', height: 'sm' },
+                            { type: 'button', action: { type: 'message', label: '❓ 有問題詢問', text: '我對工作指派有疑問' }, style: 'secondary', height: 'sm' }
+                        ]
+                    }
+                }
+            };
+
+            const pushRes = await fetch('https://api.line.me/v2/bot/message/push', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${LINE_CHANNEL_ACCESS_TOKEN}` },
+                body: JSON.stringify({ to: driverUserId, messages: [assignCard] })
+            });
+
+            if (!pushRes.ok) {
+                const errBody = await pushRes.json();
+                return res.status(500).json({ error: '傳送失敗', details: errBody });
+            }
+            return res.json({ success: true, message: `已成功傳送工作指派給 ${driverUserId}` });
+        }
+
+        // ========== 司機批次工作指派 ==========
+        if (action === 'assign-drivers-batch') {
+            const { drivers, date: batchDate } = req.body;
+            if (!Array.isArray(drivers) || drivers.length === 0) {
+                return res.status(400).json({ error: 'drivers 陣列不可為空' });
+            }
+
+            const batchResults = await Promise.allSettled(
+                drivers.map(d => fetch('https://api.line.me/v2/bot/message/push', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${LINE_CHANNEL_ACCESS_TOKEN}` },
+                    body: JSON.stringify({
+                        to: d.userId,
+                        messages: [{
+                            type: 'flex',
+                            altText: `🚗 工作指派通知 - ${d.location}`,
+                            contents: {
+                                type: 'bubble', size: 'mega',
+                                header: { type: 'box', layout: 'vertical', backgroundColor: '#27AE60', paddingAll: '20px', contents: [
+                                    { type: 'text', text: '🚗 工作指派通知', color: '#FFFFFF', size: 'lg', weight: 'bold' },
+                                    { type: 'text', text: `指派日期：${batchDate || new Date().toLocaleDateString('zh-TW')}`, color: '#D5F5E3', size: 'xs', margin: 'xs' }
+                                ]},
+                                body: { type: 'box', layout: 'vertical', spacing: 'sm', paddingAll: '20px', contents: [
+                                    ...(d.driverName ? [{ type: 'box', layout: 'horizontal', contents: [{ type: 'text', text: '👤 司機', size: 'sm', color: '#555555', flex: 2 }, { type: 'text', text: d.driverName, size: 'sm', color: '#333333', weight: 'bold', flex: 5 }] }] : []),
+                                    { type: 'box', layout: 'horizontal', margin: 'sm', contents: [{ type: 'text', text: '📍 據點', size: 'sm', color: '#555555', flex: 2 }, { type: 'text', text: d.location || '待確認', size: 'sm', weight: 'bold', flex: 5, wrap: true }] },
+                                    { type: 'box', layout: 'horizontal', margin: 'sm', contents: [{ type: 'text', text: '💰 費用', size: 'sm', color: '#555555', flex: 2 }, { type: 'text', text: d.fee ? `NT$ ${d.fee}` : '待確認', size: 'sm', color: '#E74C3C', weight: 'bold', flex: 5 }] }
+                                ]},
+                                footer: { type: 'box', layout: 'vertical', paddingAll: '16px', contents: [
+                                    { type: 'button', action: { type: 'message', label: '✅ 確認收到', text: '我已確認收到工作指派' }, style: 'primary', color: '#27AE60', height: 'sm' }
+                                ]}
+                            }
+                        }]
+                    })
+                }))
+            );
+            const success = batchResults.filter(r => r.status === 'fulfilled').length;
+            const failed  = batchResults.filter(r => r.status === 'rejected').map((r, i) => ({ userId: drivers[i]?.userId, error: r.reason?.message }));
+            return res.json({ success: true, sent: success, failed });
+        }
+
         // ========== LINE Webhook 事件處理 ==========
         if (events && Array.isArray(events)) {
             for (const event of events) {
@@ -532,13 +657,41 @@ export default async function handler(req, res) {
                     const isIdQuery = idKeywords.some(k => userMessage.includes(k));
 
                     if (isIdQuery && userId) {
+                        const idCard = {
+                            type: 'flex',
+                            altText: '您的 LINE User ID',
+                            contents: {
+                                type: 'bubble',
+                                size: 'kilo',
+                                header: {
+                                    type: 'box',
+                                    layout: 'vertical',
+                                    backgroundColor: '#1A73E8',
+                                    paddingAll: '16px',
+                                    contents: [{ type: 'text', text: '🔑 您的 LINE User ID', color: '#FFFFFF', size: 'sm', weight: 'bold' }]
+                                },
+                                body: {
+                                    type: 'box',
+                                    layout: 'vertical',
+                                    paddingAll: '16px',
+                                    contents: [
+                                        {
+                                            type: 'box',
+                                            layout: 'vertical',
+                                            backgroundColor: '#F0F4FF',
+                                            cornerRadius: '8px',
+                                            paddingAll: '12px',
+                                            contents: [{ type: 'text', text: userId, size: 'xs', color: '#1A73E8', wrap: true, weight: 'bold' }]
+                                        },
+                                        { type: 'text', text: '請複製上方 ID 提供給管理員', size: 'xs', color: '#999999', wrap: true, margin: 'md' }
+                                    ]
+                                }
+                            }
+                        };
                         await fetch('https://api.line.me/v2/bot/message/reply', {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${LINE_CHANNEL_ACCESS_TOKEN}` },
-                            body: JSON.stringify({
-                                replyToken,
-                                messages: [{ type: 'text', text: `👋 您好！\n\n您的 LINE User ID 是：\n\n📋 ${userId}\n\n請將此 ID 提供給據點工作人員。\n\n🏠 失智據點關心您` }]
-                            })
+                            body: JSON.stringify({ replyToken, messages: [idCard] })
                         });
                     } else if (['你好', '嗨', 'hi', 'hello'].includes(userMessage)) {
                         await fetch('https://api.line.me/v2/bot/message/reply', {
@@ -552,17 +705,69 @@ export default async function handler(req, res) {
                     }
                 }
 
-                if (event.type === 'follow') {
-                    const userId = event.source.userId;
-                    await fetch('https://api.line.me/v2/bot/message/reply', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${LINE_CHANNEL_ACCESS_TOKEN}` },
-                        body: JSON.stringify({
-                            replyToken: event.replyToken,
-                            messages: [{ type: 'text', text: `🎉 感謝您加入「據點健康通知」！\n\n🔑 您的 LINE User ID 是：\n${userId}\n\n請將此 ID 提供給據點工作人員。\n\n🏠 失智據點關心您` }]
-                        })
-                    });
+        // ========== 司機：加入好友歡迎卡片 ==========
+        if (event.type === 'follow') {
+            const userId = event.source.userId;
+            const welcomeCard = {
+                type: 'flex',
+                altText: '🚗 歡迎加入司機載客通知系統',
+                contents: {
+                    type: 'bubble',
+                    size: 'mega',
+                    header: {
+                        type: 'box',
+                        layout: 'vertical',
+                        backgroundColor: '#1A73E8',
+                        paddingAll: '20px',
+                        contents: [
+                            { type: 'text', text: '🚗 司機載客通知系統', color: '#FFFFFF', size: 'lg', weight: 'bold' },
+                            { type: 'text', text: '歡迎加入！', color: '#DDEEFF', size: 'sm', margin: 'xs' }
+                        ]
+                    },
+                    body: {
+                        type: 'box',
+                        layout: 'vertical',
+                        spacing: 'md',
+                        paddingAll: '20px',
+                        contents: [
+                            { type: 'text', text: '您的 LINE User ID', size: 'sm', color: '#555555', weight: 'bold' },
+                            {
+                                type: 'box',
+                                layout: 'vertical',
+                                backgroundColor: '#F0F4FF',
+                                cornerRadius: '8px',
+                                paddingAll: '14px',
+                                margin: 'sm',
+                                contents: [{ type: 'text', text: userId, size: 'xs', color: '#1A73E8', wrap: true, weight: 'bold' }]
+                            },
+                            { type: 'separator', margin: 'md' },
+                            { type: 'text', text: '📋 下一步', size: 'sm', color: '#333333', weight: 'bold', margin: 'md' },
+                            { type: 'text', text: '請將上方 User ID 提供給管理員，管理員將為您指定工作據點、費用及明細。', size: 'sm', color: '#666666', wrap: true, margin: 'sm' },
+                            { type: 'text', text: '指派完成後，系統將主動通知您。', size: 'xs', color: '#999999', wrap: true, margin: 'xs' }
+                        ]
+                    },
+                    footer: {
+                        type: 'box',
+                        layout: 'vertical',
+                        paddingAll: '16px',
+                        contents: [
+                            {
+                                type: 'button',
+                                action: { type: 'message', label: '🔍 查詢我的 User ID', text: '我的id' },
+                                style: 'primary',
+                                color: '#1A73E8',
+                                height: 'sm'
+                            }
+                        ]
+                    }
                 }
+            };
+            await fetch('https://api.line.me/v2/bot/message/reply', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${LINE_CHANNEL_ACCESS_TOKEN}` },
+                body: JSON.stringify({ replyToken: event.replyToken, messages: [welcomeCard] })
+            });
+        }
             }
             return res.status(200).json({ success: true });
         }
